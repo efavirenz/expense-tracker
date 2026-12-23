@@ -25,7 +25,7 @@ Currency: THB. Target: mobile Safari (iPhone home screen install).
 expense_tracker/
 ├── index.html            # App shell, meta tags, script loader
 ├── manifest.json         # PWA manifest (standalone, icons, theme)
-├── service-worker.js     # Offline cache (key: expense-tracker-v24)
+├── service-worker.js     # Offline cache (key: expense-tracker-v27)
 ├── css/
 │   └── style.css         # Mobile-first styles, CSS variables, BEM-ish
 ├── js/
@@ -34,9 +34,13 @@ expense_tracker/
 │   └── sw-register.js    # SW registration + update toast
 ├── icons/
 │   ├── icon-192.png
-│   └── icon-512.png
+│   ├── icon-512.png
+│   ├── icon-maskable-192.png
+│   └── icon-maskable-512.png
 ├── test/
-│   └── test-store.js     # Zero-dep unit tests for Store module
+│   ├── test-store.js     # Zero-dep unit tests for Store module
+│   ├── test-router.js    # Zero-dep router & UI behavior tests
+│   └── test-sw.js        # Zero-dep Service Worker install/activate tests
 ├── _NoGit/               # Local untracked files
 ├── README.md             # User-facing docs & changelog
 └── AGENTS.md             # This file
@@ -59,6 +63,8 @@ Run unit tests:
 
 ```bash
 node test/test-store.js
+node test/test-router.js
+node test/test-sw.js
 ```
 
 ## Architecture Rules
@@ -70,8 +76,16 @@ node test/test-store.js
 4. **Event delegation** — single click listener on `#app` using `data-action` attributes.
    Add new actions via `data-action="yourAction"`, not new event listeners.
 5. **Return structured results** — Store mutations return `{ ok: true }` or
-   `{ ok: false, code, error }`; expense creation may also return a non-blocking
-   `warning` when merchant suggestions cannot be updated.
+   `{ ok: false, code, error }` (canonical codes: `VALIDATION`, `NOT_FOUND`,
+   `CONFLICT`, `LIMIT`, `RESERVED_CATEGORY`, `BACKUP_TOO_LARGE`, `BACKUP_LIMIT`,
+   `INVALID_BACKUP`, `INVALID_JSON`, `INVALID_CATEGORY`, `INVALID_EXPENSE`,
+   `INVALID_MERCHANT`, `UNKNOWN_CATEGORY`, `STORAGE_QUOTA`, `STORAGE_ACCESS`,
+   `SERIALIZATION_ERROR`, `INVALID_DATA`, `INVALID_DATA_SHAPE`,
+   `INVALID_STORED_DATA`, `RECOVERY_REQUIRED`, `ROLLBACK_FAILED`,
+   `MIGRATION_FAILED`, `NO_SNAPSHOT`, `NO_RECOVERY`). `deleteExpense` returns
+   `{ ok: true, deleted: boolean }` (idempotent no-op when missing); expense
+   creation/update may also return a non-blocking `warning` when merchant
+   suggestions cannot be updated.
 6. **Validate persistence boundaries** — validate each stored key and expense
    record before use. Never silently replace malformed persisted data with defaults;
    use the recovery state and preserve/export raw values first.
@@ -85,25 +99,35 @@ node test/test-store.js
     Never persist it in the active category list or allow new expense assignments.
 11. **THB amount precision** — accept finite positive amounts with at most two decimal
     places; reject excess precision rather than silently rounding user input.
-12. **Backup compatibility** — export schema version 3; continue supporting version 1
-    and 2 imports through explicit legacy migration. Preserve virtual orphan expenses
-    using the v3 `removedCategoryPolicy` marker and `removedExpenseIds` list.
+12. **Backup compatibility** — export schema version 3 (5 MB UTF-8 byte cap);
+    continue supporting version 1 and 2 imports through explicit legacy
+    migration. Preserve virtual orphan expenses using the v3
+    `removedCategoryPolicy` marker and single-use `removedExpenseIds` list,
+    and enforce case-insensitive reserved-category checks.
 13. **Router history** — keep the in-memory screen stack synchronized with History API
-    `pushState` / `replaceState` and handle `popstate` for Browser Back/Forward.
-14. **Test coverage** — run `node test/test-store.js` after Store changes. The suite
-    includes fault-injected restore rollback and storage recovery cases.
+    `pushState` / `replaceState` using session-scoped entry indices and handle
+    `popstate` for Browser Back/Forward. Sanitize restored route params and
+    never call `history.back()`/`history.go()` into unverified prior entries.
+14. **Test coverage** — run `node test/test-store.js`, `node test/test-router.js`,
+    and `node test/test-sw.js` after changes. Suites cover fault-injected
+    restore rollback, storage recovery, two-phase transactions, double-submit
+    locks, stale restored stacks, and Service Worker shell caching.
 
 ## Release and PWA Conventions
 
-- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v11.5`).
-- The Service Worker cache revision is independent (`expense-tracker-v26`).
+- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v11.6`).
+- The Service Worker cache revision is independent (`expense-tracker-v27`).
   Increment it whenever an app-shell asset or Service Worker caching behavior changes.
 - Cache cleanup and Force Update must remain scoped to the `expense-tracker-` cache
   namespace and this app's Service Worker registration; do not clear origin-wide caches
-  or unregister unrelated app registrations.
-- Service Worker cache matching is exact by default. Revalidation and cache writes must
+  or unregister unrelated app registrations. Force Update requires online status,
+  user confirmation, and a server reachability probe before clearing caches.
+- Service Worker install splits `CORE_SHELL` (strict — fails install if any core
+  asset fails to cache) from `OPTIONAL_SHELL` (best-effort icons with warnings).
+  Cache matching is exact by default. Revalidation and cache writes must
   be tied to the fetch event lifetime with `event.waitUntil()`.
-- Keep the app shell in `APP_SHELL` synchronized with added, removed or renamed assets.
+- Keep `CORE_SHELL` / `OPTIONAL_SHELL` / `APP_SHELL` synchronized with added,
+  removed, or renamed assets (including dedicated maskable icons).
 
 ## Styling Conventions
 
@@ -112,11 +136,14 @@ node test/test-store.js
 - BEM-inspired naming: `.block__element--modifier`.
 - Safe area insets: `env(safe-area-inset-bottom)` for iPhone notch/home bar.
 - Accent color is user-configurable at runtime via `applyAccentColor()`.
-- The default accent is `#0866CB` and accent saves must keep white-on-accent text
-  at or above the 4.5:1 WCAG AA contrast ratio.
+- The default accent is `#0866CB`. New accent saves and v3 backup imports must
+  keep white-on-accent text at or above the 4.5:1 WCAG AA contrast ratio. Legacy
+  stored accents below 4.5:1 (e.g. `#0B81FE`) still initialize cleanly using the
+  `#0866CB` fallback display with a non-blocking warning toast.
 - Keep interactive touch targets at least 48 × 48 CSS pixels where applicable;
-  Summary Category and Merchant links are intentional compact exceptions at
-  40px and 36px respectively.
+  `.home-version` preserves its 24px visual height with an expanded 48 × 48px
+  transparent hit area (`::after`). Summary Category and Merchant links are
+  intentional compact exceptions at 40px and 36px respectively.
 - Search month fields stack vertically on narrow screens and return to a row at
   the 480px breakpoint; preserve this responsive behavior.
 - Summary merchant names use 15px text; merchant amounts retain their own table
@@ -141,7 +168,7 @@ node test/test-store.js
 - Do not store sensitive data in `localStorage` — this is a local-only app.
 - Do not break offline functionality — test with DevTools Network → Offline.
 - Do not weaken `script-src 'self'`; review CSP and runtime style changes together.
-- Current CSP: `default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; img-src 'self' data:`. Validate runtime theme custom-property updates and UI flows if changing it.
+- Current CSP: `default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'none';`. Validate runtime theme custom-property updates and UI flows if changing it. (`frame-ancestors` requires HTTP headers unavailable on GitHub Pages.)
 - Do not overwrite malformed stored data or reset it without first offering a raw
   recovery export and an explicit user action.
 - Do not implement Browser History changes without testing Back, Forward, Home,

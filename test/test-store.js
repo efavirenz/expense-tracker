@@ -78,10 +78,12 @@ function createEnvironment(initialStorage = {}) {
     Array,
     Object,
     Set,
+    Map,
     String,
     Number,
     parseFloat,
     isNaN,
+    ...(typeof TextEncoder === 'function' ? { TextEncoder } : {}),
     crypto: {
       randomUUID: () => `test-uuid-${++nextId}`,
       getRandomValues: buffer => buffer.fill(1)
@@ -226,7 +228,7 @@ console.log('--- Running Store Tests ---');
     app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
     categories: ['Replacement'], merchants: ['Replacement Shop'],
     expenses: [{ id: 'replacement-1', date: Store.todayISO(), amount: 99.99, category: 'Replacement', merchant: 'Replacement Shop' }],
-    accentColor: '#ABCDEF'
+    accentColor: '#1B4F72'
   };
   localStorage._fail('setItem', 'expenseApp_categories_v1', 'QuotaExceededError');
   assert(!Store.importBackup(JSON.stringify(restore)).ok, 'Restore reports a category write failure');
@@ -247,7 +249,7 @@ console.log('--- Running Store Tests ---');
   assertEqual(localStorage._dump(), baseline, 'Accent-color failure rolls categories, expenses and merchants back too');
 
   assert(Store.importBackup(JSON.stringify(restore)).ok, 'Restore succeeds when all storage writes succeed');
-  assert(Store.getAccentColor() === '#ABCDEF', 'Successful restore includes accent color');
+  assert(Store.getAccentColor() === '#1B4F72', 'Successful restore includes accent color');
   assert(Store.getExpenses()[0].amount === 99.99, 'Successful restore replaces the expense dataset');
 }
 
@@ -262,7 +264,7 @@ console.log('--- Running Store Tests ---');
     app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
     categories: ['Replacement'], merchants: ['Replacement Shop'],
     expenses: [{ id: 'rollback-fail-id', date: Store.todayISO(), amount: 99, category: 'Replacement' }],
-    accentColor: '#ABCDEF'
+    accentColor: '#1B4F72'
   };
   localStorage._fail('setItem', 'expenseApp_merchants_v1', 'QuotaExceededError', { once: false });
   const result = Store.importBackup(JSON.stringify(restore));
@@ -387,9 +389,11 @@ console.log('--- Running Store Tests ---');
   assert(Store.getExpensesInRangeFiltered(today, today, 'Food & Drink🍔', 'Shopee').length === 1, 'getExpensesInRangeFiltered filters by merchant');
   assert(Store.getExpensesInRangeFiltered(today, today, 'Food & Drink🍔', Store.NO_MERCHANT_LABEL).length === 1, 'getExpensesInRangeFiltered filters the no-merchant label');
 
-  assert(Store.deleteExpense(first.record.id).ok && Store.getExpenses().length === 1, 'deleteExpense removes a record');
+  const deletedExisting = Store.deleteExpense(first.record.id);
+  assert(deletedExisting.ok && deletedExisting.deleted === true && Store.getExpenses().length === 1, 'deleteExpense removes a record and reports deleted: true');
   const beforeMissingDelete = Store.getExpenses().length;
-  assert(Store.deleteExpense('missing-id').ok && Store.getExpenses().length === beforeMissingDelete, 'deleteExpense is a safe no-op for a missing record');
+  const deletedMissing = Store.deleteExpense('missing-id');
+  assert(deletedMissing.ok && deletedMissing.deleted === false && Store.getExpenses().length === beforeMissingDelete, 'deleteExpense is a safe no-op for a missing record and reports deleted: false');
 }
 
 // Merchant lifecycle, length boundary and read-time validation.
@@ -489,9 +493,13 @@ console.log('--- Running Store Tests ---');
   const { Store } = createEnvironment();
   Store.init();
   const today = Store.todayISO();
-  const oversized = 'x'.repeat(6 * 1024 * 1024 + 1);
+  const oversized = 'x'.repeat(Store.MAX_BACKUP_BYTES + 1);
   const sizeResult = Store.importBackup(oversized);
   assert(!sizeResult.ok && sizeResult.code === 'BACKUP_TOO_LARGE', 'importBackup rejects an oversized payload before parsing');
+  const thaiOversized = 'ก'.repeat(Math.floor(Store.MAX_BACKUP_BYTES / 3) + 1);
+  assert(thaiOversized.length < Store.MAX_BACKUP_BYTES, 'Multi-byte fixture has char length below byte limit');
+  const thaiSizeResult = Store.importBackup(thaiOversized);
+  assert(!thaiSizeResult.ok && thaiSizeResult.code === 'BACKUP_TOO_LARGE', 'importBackup enforces the 5 MB limit in UTF-8 bytes');
   const weirdMetadata = {
     app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1', removedExpenseIds: [1, 2],
     categories: ['Food & Drink🍔'], expenses: [{ id: 'normal-row', date: today, amount: 1, category: 'Food & Drink🍔' }]
@@ -523,6 +531,215 @@ console.log('--- Running Store Tests ---');
   assert(Store.getExpenses().length === originalCount, 'Ending the outer batch releases the shared snapshot');
   Store.endReadBatch();
   assert(true, 'endReadBatch is safe without an active batch');
+
+  // Lazy read batch does not read unaccessed keys.
+  const lazyEnv = createEnvironment();
+  lazyEnv.Store.init();
+  let expensesReadCount = 0;
+  const origGetItem = lazyEnv.localStorage.getItem.bind(lazyEnv.localStorage);
+  const freshEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: JSON.stringify([{ id: 'lazy-1', date: '2026-11-01', amount: 10, category: 'Food', merchant: '', note: '' }]),
+    expenseApp_merchants_v1: JSON.stringify([]),
+    expenseApp_showMerchants_v1: 'true',
+    expenseApp_accentColor_v1: JSON.stringify('#0866CB')
+  });
+  const realGet = freshEnv.localStorage.getItem.bind(freshEnv.localStorage);
+  freshEnv.localStorage.getItem = (k) => {
+    if (k === 'expenseApp_expenses_v1') expensesReadCount++;
+    return realGet(k);
+  };
+  freshEnv.Store.beginReadBatch();
+  freshEnv.Store.getShowMerchants();
+  assert(expensesReadCount === 0, 'beginReadBatch is lazy and does not read unaccessed keys');
+  freshEnv.Store.endReadBatch();
+}
+
+// F-01 & N-07: Derived merchants / legacy orphan categories exceeding MAX_LABELS fail atomically.
+{
+  const { Store, localStorage } = createEnvironment();
+  Store.init();
+  Store.addCategory('KeepMe');
+  const baseline = localStorage._dump();
+  const manyMerchants = {
+    app: 'expense-tracker-pwa',
+    version: 3,
+    removedCategoryPolicy: 'virtual-orphan-v1',
+    categories: ['Food'],
+    merchants: [],
+    expenses: Array.from({ length: 501 }, (_, i) => ({
+      id: `m-${i}`,
+      date: Store.todayISO(),
+      amount: 1,
+      category: 'Food',
+      merchant: `M${i}`
+    }))
+  };
+  const res501 = Store.importBackup(JSON.stringify(manyMerchants));
+  assert(!res501.ok && res501.code === 'BACKUP_LIMIT', 'F-01: 501 derived merchants return BACKUP_LIMIT');
+  assertEqual(localStorage._dump(), baseline, 'F-01: 501 derived merchants leave localStorage completely unchanged');
+
+  const manyCatsV2 = {
+    app: 'expense-tracker-pwa',
+    version: 2,
+    categories: Array.from({ length: 500 }, (_, i) => `Cat${i}`),
+    merchants: [],
+    expenses: [{ id: 'orph-501', date: Store.todayISO(), amount: 1, category: 'Orphan501' }]
+  };
+  const resOrphan = Store.importBackup(JSON.stringify(manyCatsV2));
+  assert(!resOrphan.ok && resOrphan.code === 'BACKUP_LIMIT', 'N-07: v2 orphan category exceeding 500 returns BACKUP_LIMIT');
+  assertEqual(localStorage._dump(), baseline, 'N-07: failed v2 import leaves localStorage unchanged');
+}
+
+// F-02: Prototype-key names do not corrupt summary aggregations.
+{
+  const { Store } = createEnvironment();
+  Store.init();
+  Store.addCategory('constructor');
+  Store.addCategory('__proto__');
+  Store.addCategory('toString');
+  Store.addExpense({ date: Store.todayISO(), amount: 10, category: 'constructor', merchant: 'toString' });
+  Store.addExpense({ date: Store.todayISO(), amount: 25, category: '__proto__', merchant: '__proto__' });
+  Store.addExpense({ date: Store.todayISO(), amount: 5, category: 'toString', merchant: 'valueOf' });
+  const expenses = Store.getExpenses();
+  const byCat = Store.summarizeByCategory(expenses);
+  const byCatMerch = Store.summarizeByCategoryAndMerchant(expenses);
+  const total = Store.grandTotal(expenses);
+  assert(total === 40, 'F-02: grandTotal sums prototype-named categories accurately');
+  assert(byCat.length === 3 && Math.round(byCat.reduce((s, r) => s + r.total, 0) * 100) / 100 === 40, 'F-02: summarizeByCategory preserves constructor, __proto__, and toString');
+  assert(byCatMerch.length === 3 && byCatMerch.every(r => Number.isFinite(r.total) && r.merchants.every(m => Number.isFinite(m.total))), 'F-02: summarizeByCategoryAndMerchant returns finite totals for prototype-key names');
+}
+
+// F-03: Contrast enforced on write (setAccentColor, v3 import), tolerated at startup and v2 import.
+{
+  const { Store } = createEnvironment({
+    expenseApp_accentColor_v1: JSON.stringify('#0B81FE')
+  });
+  assert(Store.init().ok && Store.getRecoveryState() === null, 'F-03: legacy stored #0B81FE initializes without triggering Data Recovery');
+  assert(!Store.hasAccessibleAccentContrast('#0B81FE'), 'F-03: #0B81FE is correctly detected below 4.5:1');
+  assert(Store.hasAccessibleAccentContrast('#0866CB'), 'F-03: default #0866CB passes 4.5:1');
+  const brightSave = Store.setAccentColor('#FFFF00');
+  assert(!brightSave.ok && brightSave.code === 'VALIDATION', 'F-03: setAccentColor rejects low-contrast #FFFF00 with VALIDATION code');
+  const oldDefaultSave = Store.setAccentColor('#0B81FE');
+  assert(!oldDefaultSave.ok && oldDefaultSave.code === 'VALIDATION', 'F-03: setAccentColor rejects #0B81FE below 4.5:1');
+  const v3Low = {
+    app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
+    categories: ['Food'], merchants: [], expenses: [], accentColor: '#00FF00'
+  };
+  const v3Res = Store.importBackup(JSON.stringify(v3Low));
+  assert(!v3Res.ok && v3Res.code === 'INVALID_BACKUP', 'F-03: v3 backup rejects low-contrast accent color');
+  const v2Low = { ...v3Low, version: 2, accentColor: '#0B81FE' };
+  assert(Store.importBackup(JSON.stringify(v2Low)).ok, 'F-03: legacy v2 backup with #0B81FE still restores');
+}
+
+// F-04 & N-05: Single-use v3 orphan IDs, case-variant reserved checks, and O(n) scaling.
+{
+  const { Store } = createEnvironment();
+  Store.init();
+  const today = Store.todayISO();
+  const dupOrphan = {
+    app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
+    removedExpenseIds: ['orph-1'], categories: ['Food'], merchants: [],
+    expenses: [
+      { id: 'orph-1', date: today, amount: 1, category: '[Removed]' },
+      { id: 'orph-1', date: today, amount: 2, category: '[Removed]' }
+    ]
+  };
+  const dupRes = Store.importBackup(JSON.stringify(dupOrphan));
+  assert(!dupRes.ok && dupRes.code === 'RESERVED_CATEGORY', 'N-05: duplicate [Removed] expense ID cloning is rejected on v3 import');
+
+  const caseCatV3 = {
+    app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
+    categories: ['[removed]', 'REMOVED'], merchants: [], expenses: []
+  };
+  const caseRes = Store.importBackup(JSON.stringify(caseCatV3));
+  assert(!caseRes.ok && caseRes.code === 'RESERVED_CATEGORY', 'N-05: case-variant reserved category names are rejected on v3 import');
+
+  const caseLocal = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food', 'REMOVED', '[removed]']),
+    expenseApp_expenses_v1: JSON.stringify([{ id: 'case-exp', date: today, amount: 5, category: 'removed', merchant: '', note: '' }]),
+    expenseApp_merchants_v1: JSON.stringify([]),
+    expenseApp_showMerchants_v1: 'true',
+    expenseApp_accentColor_v1: JSON.stringify('#0866CB')
+  });
+  assert(caseLocal.Store.init().ok, 'N-05: legacy localStorage with case-variant reserved labels migrates safely');
+  assertEqual(JSON.parse(caseLocal.localStorage.getItem('expenseApp_categories_v1')), ['Food'], 'N-05: case-variant reserved labels stripped from active categories');
+  assert(caseLocal.Store.getExpenses()[0].category === '[Removed]', 'N-05: case-variant reserved expense migrated to [Removed]');
+
+  const orphanCount = 5000;
+  const ids = Array.from({ length: orphanCount }, (_, i) => `big-orph-${i}`);
+  const bigBackup = {
+    app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
+    removedExpenseIds: ids, categories: ['Food'], merchants: [],
+    expenses: ids.map(id => ({ id, date: today, amount: 1, category: '[Removed]' }))
+  };
+  const startMs = Date.now();
+  const bigRes = Store.importBackup(JSON.stringify(bigBackup));
+  const elapsedMs = Date.now() - startMs;
+  assert(bigRes.ok && elapsedMs < 2000, `F-04: restoring ${orphanCount} orphan expenses completes quickly (${elapsedMs}ms)`);
+}
+
+// F-06 & F-07: Label length/cap guards, non-string safety, and error codes.
+{
+  const cats500 = Array.from({ length: 500 }, (_, i) => `C${i}`);
+  const merch500 = Array.from({ length: 500 }, (_, i) => `M${i}`);
+  const { Store } = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(cats500),
+    expenseApp_merchants_v1: JSON.stringify(merch500),
+    expenseApp_expenses_v1: JSON.stringify([{ id: 'orph-cap', date: '2026-11-01', amount: 1, category: '[Removed]', merchant: '', note: '' }])
+  });
+  Store.init();
+  assert(Store.addCategory('C500').code === 'LIMIT', 'F-06: 501st category returns LIMIT');
+  assert(Store.renameCategory(Store.RESERVED_CATEGORY, 'NewOrphan').code === 'LIMIT', 'F-06: renaming [Removed] at 500 categories returns LIMIT');
+  assert(Store.addMerchant('M500').code === 'LIMIT', 'F-06: 501st merchant returns LIMIT');
+  assert(Store.rememberMerchant('M500').code === 'LIMIT', 'F-06: rememberMerchant at 500 returns LIMIT');
+  assert(Store.renameCategory('C0', 'x'.repeat(101)).code === 'VALIDATION', 'F-06: 101-char category rename returns VALIDATION');
+  assert(Store.renameMerchant('M0', 'x'.repeat(101)).code === 'VALIDATION', 'F-06: 101-char merchant rename returns VALIDATION');
+  assert(Store.renameMerchant('M0', 12345).code === 'VALIDATION', 'F-06: non-string renameMerchant does not throw');
+  assert(Store.rememberMerchant(12345).code === 'VALIDATION', 'F-06: non-string rememberMerchant does not throw');
+  assert(Store.merchantExists(12345) === false, 'F-06: non-string merchantExists returns false');
+
+  const failingResults = [
+    Store.addCategory(''),
+    Store.addCategory('C0'),
+    Store.deleteCategory(Store.RESERVED_CATEGORY),
+    Store.deleteCategory('NoSuch'),
+    Store.renameCategory('NoSuch', 'Valid'),
+    Store.addMerchant(''),
+    Store.addMerchant('M0'),
+    Store.deleteMerchant('NoSuch'),
+    Store.renameMerchant('NoSuch', 'Valid'),
+    Store.addExpense({ date: Store.todayISO(), amount: -5, category: 'C0' }),
+    Store.updateExpense('missing', { date: Store.todayISO(), amount: 5, category: 'C0' }),
+    Store.setAccentColor('#GGGGGG')
+  ];
+  assert(failingResults.every(r => !r.ok && typeof r.code === 'string' && r.code.length > 0 && typeof r.error === 'string' && r.error.length > 0), 'F-07: all Store failure results include non-empty code and error');
+}
+
+// F-15 & F-17: Year 0000-0099 dates and public tomorrowISO().
+{
+  const { Store } = createEnvironment();
+  Store.init();
+  const makeBackup = (date) => JSON.stringify({
+    app: 'expense-tracker-pwa', version: 3, categories: ['Food'],
+    expenses: [{ id: `d-${date}`, date, amount: 1, category: 'Food' }]
+  });
+  assert(Store.importBackup(makeBackup('0050-01-01')).ok, 'F-15: year 0050-01-01 is accepted');
+  assert(Store.importBackup(makeBackup('0004-02-29')).ok, 'F-15: leap year 0004-02-29 is accepted');
+  assert(!Store.importBackup(makeBackup('0003-02-29')).ok, 'F-15: non-leap year 0003-02-29 is rejected');
+  assert(typeof Store.tomorrowISO === 'function' && Store.tomorrowISO() > Store.todayISO(), 'F-17: Store.tomorrowISO is exposed');
+}
+
+// F-18: Startup tolerates duplicate case-variant categories and non-[Removed] orphan expenses.
+{
+  const { Store } = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food', 'food']),
+    expenseApp_expenses_v1: JSON.stringify([{ id: 'ghost-1', date: '2026-11-01', amount: 10, category: 'GhostCat', merchant: '', note: '' }]),
+    expenseApp_merchants_v1: JSON.stringify([]),
+    expenseApp_showMerchants_v1: 'true',
+    expenseApp_accentColor_v1: JSON.stringify('#0866CB')
+  });
+  assert(Store.init().ok && Store.getRecoveryState() === null, 'F-18: legacy duplicates and non-[Removed] orphans do not trigger Data Recovery');
 }
 
 console.log('\n-----------------------------------');

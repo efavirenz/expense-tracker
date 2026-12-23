@@ -26,9 +26,8 @@ Category / Merchant*) and an optional **merchant** (e.g. `Shopee`, `Lazada`,
     waiting to type it on an expense first.
   - **Rename Merchant** updates the suggestion list and cascades to every
     past expense using that merchant, just like Rename Category does.
-  - **Delete Merchant** only removes it from the suggestion list — past
-    expenses keep their merchant text unchanged, since merchant was never a
-    required field the way category is.
+  - **Delete Merchant** removes the merchant from the suggestion list and
+    clears that merchant text from past expenses.
 - This replaces the old pattern of bolting the platform onto the category
   name itself (e.g. `Skincare-Shopee`, `Clothing-Lazada`). Now the category
   stays clean (`Skincare`, `Clothing`) and the merchant carries that detail
@@ -72,7 +71,18 @@ Category / Merchant*) and an optional **merchant** (e.g. `Shopee`, `Lazada`,
   access to storage before retrying the export or reset.
 - **Save to CSV** under Summary is for *reporting* (category totals, or an
   itemized list with Date / Category / Merchant / Amount / Note, for a
-  period) — it is not a full backup and cannot be re-imported.
+  period) — it is not a full backup and cannot be re-imported. When **Both**
+  is selected, a dedicated screen displays two separate download buttons
+  (`Download Summary CSV` and `Download Detailed CSV`) so iOS Safari and
+  mobile browsers trigger each download from its own direct user tap.
+- **Tomorrow-date reconciliation policy**: **Add Expense** is capped at today,
+  while edits and backup imports tolerate tomorrow's date to handle timezone
+  skew between devices. **Summary → Display Current Month**, **Save to CSV →
+  Current Month**, and **Choose Period** include tomorrow (clamped to the last
+  day of the current month for Current Month summaries) so totals match **Home**
+  and **View / Edit Expenses**.
+- Backup restore files are capped at **5 MB** measured in UTF-8 bytes in both
+  the UI and the Store data layer.
 - On iPhone, "downloading" a file from Safari opens the share sheet /
   "Save to Files" rather than saving straight to a folder like on a computer.
   This is expected iOS behavior, not a bug.
@@ -89,8 +99,8 @@ Two things were added during planning review, both agreed on beforehand:
 
 ## Release and cache versions
 
-The home-screen label is the user-facing application release (`v11.5`). The
-Service Worker cache name (`expense-tracker-v26`) is an independent cache
+The home-screen label is the user-facing application release (`v11.6`). The
+Service Worker cache name (`expense-tracker-v27`) is an independent cache
 revision, not a second spelling of the application version. Increment the cache
 revision whenever an app-shell asset or Service Worker caching behavior changes;
 update the app version when publishing a user-facing release.
@@ -104,10 +114,27 @@ update the app version when publishing a user-facing release.
   13px, and amount typography remains separate. These Summary links are compact
   exceptions; other interactive controls retain 48px minimum targets where
   applicable.
-- The app-shell CSP does not use `unsafe-inline`: `script-src 'self'`, `style-src 'self'`, and `style-src-attr 'none'`. Validate theme preview/save and main UI flows in browser DevTools after CSP changes.
-- The default accent (`#0866CB`) keeps white text at or above the 4.5:1 WCAG AA contrast ratio; accent changes are rejected on save when white-on-accent contrast is lower.
+- The app-shell CSP does not use `unsafe-inline`: `default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'none';`. (`frame-ancestors` cannot be set via `<meta>` on static GitHub Pages hosting.) Validate theme preview/save and main UI flows in browser DevTools after CSP changes.
+- The default accent (`#0866CB`) keeps white text at or above the 4.5:1 WCAG AA contrast ratio; accent saves and version 3 backup imports are rejected when white-on-accent contrast is lower. Existing legacy stored colors (such as pre-v11.5 `#0B81FE`) still open normally using the `#0866CB` fallback display with a non-blocking warning toast.
+- The Home version badge stays visually 24px tall while expanding its transparent hit target to 48 × 48 CSS pixels. Tapping it checks online status, shows a confirmation dialog, and probes server reachability before clearing cached assets.
 
 ## Changelog
+
+**v11.6 — Remediation Audit Hardening, Reconciliation & Test Expansion**
+- Made `commitTransaction` strictly two-phase (prepare/validate/serialize all updates before writing) and enforced `MAX_LABELS` across all mutators, derived backup merchants, and legacy v1/v2 orphan migrations (`F-01`, `F-06`, `N-07`).
+- Replaced plain-object summary aggregations with `Map` so names like `constructor`, `__proto__`, and `toString` reconcile accurately (`F-02`).
+- Enforced 4.5:1 white-text accent contrast in `Store.setAccentColor` and v3 backup imports while keeping legacy stored accents (e.g. `#0B81FE`) loadable with a `#0866CB` fallback and non-blocking warning (`F-03`).
+- Optimized `importBackup` lookups to O(n), enforced single-use v3 `removedExpenseIds`, and made reserved-category checks case-insensitive with safe startup migration (`F-04`, `N-05`).
+- Unified the 5 MB backup limit using UTF-8 byte length across UI and Store, standardized `{ ok: false, code, error }` across all Store failures, added `deleted: boolean` to `deleteExpense`, and fixed year `0000`–`0099` date validation/formatting (`F-07`, `F-14`, `F-15`, `F-22`).
+- Added synchronous per-form double-submit guards and session-scoped router history tracking so duplicated/restored tabs never navigate out of the app (`N-01`, `N-02`), plus route-parameter sanitization (`F-16`).
+- Aligned `currentMonth` Summary/CSV (month-end clamped) and `Choose Period` with `tomorrowISO()` to reconcile with Home and View / Edit Expenses (`F-17`, `N-03`).
+- Fixed header Search defaults/duplicate stacking/future-month inversion, made read batching lazy, snapshotted & paginated live Search (200 items per page), and debounced search history sync with navigation/blur flushing (`F-08`, `N-04`, `N-06`).
+- Switched `"Save to CSV → Both"` to a dedicated two-button download screen for reliable mobile Safari saves (`N-09`).
+- Hardened `forceUpdate` with online check, confirmation dialog, button disable, and server reachability probe; expanded the `.home-version` transparent tap target to 48×48px (`F-10`, `F-13`).
+- Hardened Service Worker install into strict `CORE_SHELL` and best-effort `OPTIONAL_SHELL`, added waiting-worker detection and online gating in `sw-register.js`, and added dedicated safe-zone maskable icons + manifest `id` (`F-12`, `F-21`, `N-08`).
+- Improved accessibility & CSP: keyboard-accessible Backup Restore button, `role="alert"` + focus on form/prompt errors, toggle `:focus-visible` ring, modal `inert`/`aria-labelledby`/`type="button"`, full `prefers-reduced-motion` support, ordered Change Color validation with live preview warning, pre-confirm rename validation, non-`[Removed]` orphan edit recovery, `.btn--outline`, scoped disabled-active CSS, and `base-uri`/`object-src`/`form-action` CSP directives (`F-05`, `F-09`, `F-11`, `F-18`, `F-19`, `F-20`, `F-23`, `N-10`, `N-11`, `N-12`).
+- Added zero-dependency `test/test-router.js` and `test/test-sw.js` suites alongside expanded `test/test-store.js` (234 total passing assertions) (`N-13`).
+- Updated user-facing release label to `v11.6`; Service Worker cache revision advanced to `expense-tracker-v27`.
 
 **v11.5 — Security, Accessibility & Reliability Hardening**
 - Escaped expense IDs in rendered attributes and restricted imported/new IDs to a safe character set.
@@ -298,7 +325,5 @@ update the app version when publishing a user-facing release.
   and Apple restricts both heavily for PWAs anyway).
 - UI is plain/functional by design (per your choice of "simple web form"
   over an iOS-style mimicked interface).
-- Deleting a merchant only removes it from the suggestion list; it does not
-  retroactively edit past expenses (unlike deleting a category, which moves
-  affected expenses to `[Removed]`). This is intentional — merchant was never
-  a required field, so there's no need for a "removed" bucket.
+- Deleting a merchant removes it from the suggestion list and clears the
+  merchant text from past expenses (updated in v9.7).

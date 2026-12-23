@@ -6,9 +6,50 @@
 
 Store.init();
 
+// APP_VERSION is the user-facing release label; CACHE_NAME has an independent cache revision.
+const APP_VERSION = 'v11.6';
+
+const appEl = document.getElementById('app');
+const titleEl = document.getElementById('pageTitle');
+const headerEl = document.querySelector('.app-header');
+const backBtn = document.getElementById('backBtn');
+const searchBtn = document.getElementById('searchBtn');
+const homeBtn = document.getElementById('homeBtn');
+const toastEl = document.getElementById('toast');
+const modalRoot = document.getElementById('modalRoot');
+
+let toastTimer = null;
+const TOAST_SUCCESS_MS = 2600;
+const TOAST_ERROR_MS = 7000;
+
+function hideToast() {
+  if (!toastEl) return;
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  toastEl.classList.remove('toast--visible');
+}
+
+if (toastEl) {
+  toastEl.setAttribute('aria-live', 'polite');
+  toastEl.addEventListener('click', hideToast);
+}
+
+function showToast(message, isError, durationMs) {
+  if (!toastEl) return;
+  toastEl.textContent = message;
+  toastEl.classList.toggle('toast--error', !!isError);
+  toastEl.classList.add('toast--visible');
+  clearTimeout(toastTimer);
+  const timeout = typeof durationMs === 'number' && durationMs > 0
+    ? durationMs
+    : (isError ? TOAST_ERROR_MS : TOAST_SUCCESS_MS);
+  toastTimer = setTimeout(hideToast, timeout);
+}
+window.showToast = showToast;
+
 function hexToRgb(hex) {
-  const c = (hex || '').replace('#', '');
-  if (c.length !== 6) return { r: 8, g: 102, b: 203 };
+  if (typeof hex !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(hex)) return null;
+  const c = hex.slice(1);
   return {
     r: parseInt(c.substring(0, 2), 16),
     g: parseInt(c.substring(2, 4), 16),
@@ -16,33 +57,26 @@ function hexToRgb(hex) {
   };
 }
 
-function relativeLuminance(hex) {
-  const rgb = hexToRgb(hex);
-  const channels = [rgb.r, rgb.g, rgb.b].map(value => {
-    const channel = value / 255;
-    return channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
-  });
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-}
+let legacyAccentNoticeShown = false;
 
-function contrastRatio(backgroundHex, foregroundHex) {
-  const background = relativeLuminance(backgroundHex);
-  const foreground = relativeLuminance(foregroundHex);
-  const lighter = Math.max(background, foreground);
-  const darker = Math.min(background, foreground);
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-const MIN_ACCENT_CONTRAST = 4.5;
-const MAX_BACKUP_FILE_BYTES = 5 * 1024 * 1024;
-function accentHasSufficientContrast(hex) {
-  return contrastRatio(hex, '#FFFFFF') >= MIN_ACCENT_CONTRAST;
-}
-
-function applyAccentColor(hex) {
-  const color = hex || Store.getAccentColor() || '#0866CB';
-  const rgb = hexToRgb(color);
-  if (isNaN(rgb.r) || isNaN(rgb.g) || isNaN(rgb.b)) return;
+function applyAccentColor(hex, opts) {
+  opts = opts || {};
+  const isPreview = !!opts.preview;
+  const defaultColor = Store.DEFAULT_ACCENT_COLOR || '#0866CB';
+  let color = hex || Store.getAccentColor() || defaultColor;
+  let rgb = hexToRgb(color);
+  if (!rgb) {
+    color = defaultColor;
+    rgb = hexToRgb(color);
+  }
+  if (!isPreview && !Store.hasAccessibleAccentContrast(color)) {
+    color = defaultColor;
+    rgb = hexToRgb(color);
+    if (!legacyAccentNoticeShown && !Store.getRecoveryState()) {
+      legacyAccentNoticeShown = true;
+      showToast('Your saved accent color has low contrast. Using the default blue until you pick a darker color in Change color.', false, TOAST_ERROR_MS);
+    }
+  }
   const darkRgb = {
     r: Math.max(0, Math.floor(rgb.r * 0.8)),
     g: Math.max(0, Math.floor(rgb.g * 0.8)),
@@ -61,60 +95,115 @@ function applyAccentColor(hex) {
 
 applyAccentColor();
 
-// APP_VERSION is the user-facing release label; CACHE_NAME has an independent cache revision.
-const APP_VERSION = 'v11.5';
-
-const appEl = document.getElementById('app');
-const titleEl = document.getElementById('pageTitle');
-const headerEl = document.querySelector('.app-header');
-const backBtn = document.getElementById('backBtn');
-const searchBtn = document.getElementById('searchBtn');
-const homeBtn = document.getElementById('homeBtn');
-const toastEl = document.getElementById('toast');
-const modalRoot = document.getElementById('modalRoot');
-
 /* ---------------- helpers ---------------- */
 
 const thb = new Intl.NumberFormat('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 function formatTHB(n) { return '\u0E3F' + thb.format(n); }
 
 const dateDisplayFmt = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-function formatDateDisplay(iso) {
-  if (!iso) return '';
+const monthDisplayFmt = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' });
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_MONTH_RE = /^\d{4}-\d{2}$/;
+
+function isValidIsoDateString(iso) {
+  if (typeof iso !== 'string' || !ISO_DATE_RE.test(iso)) return false;
   const [y, m, d] = iso.split('-').map(Number);
-  return dateDisplayFmt.format(new Date(y, m - 1, d));
+  if (m < 1 || m > 12 || d < 1) return false;
+  const isLeap = (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+  const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return d <= daysInMonth[m - 1];
+}
+
+function isValidIsoMonthString(yyyyMm) {
+  if (typeof yyyyMm !== 'string' || !ISO_MONTH_RE.test(yyyyMm)) return false;
+  const m = Number(yyyyMm.split('-')[1]);
+  return m >= 1 && m <= 12;
+}
+
+function lastDayOfMonthISO(yyyyMm) {
+  if (!isValidIsoMonthString(yyyyMm)) return '';
+  const [y, m] = yyyyMm.split('-').map(Number);
+  const isLeap = (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+  const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return `${yyyyMm}-${String(daysInMonth[m - 1]).padStart(2, '0')}`;
+}
+
+function formatDateDisplay(iso) {
+  if (!isValidIsoDateString(iso)) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  const date = new Date(0);
+  date.setHours(0, 0, 0, 0);
+  date.setFullYear(y, m - 1, d);
+  if (!Number.isFinite(date.getTime())) return '';
+  return dateDisplayFmt.format(date);
 }
 
 function monthLabel(yyyyMm) {
+  if (!isValidIsoMonthString(yyyyMm)) return '';
   const [y, m] = yyyyMm.split('-').map(Number);
-  return new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' }).format(new Date(y, m - 1, 1));
+  const date = new Date(0);
+  date.setHours(0, 0, 0, 0);
+  date.setFullYear(y, m - 1, 1);
+  if (!Number.isFinite(date.getTime())) return '';
+  return monthDisplayFmt.format(date);
 }
 
-let toastTimer = null;
-const TOAST_SUCCESS_MS = 2600;
-const TOAST_ERROR_MS = 7000;
-
-function hideToast() {
-  if (!toastEl) return;
-  clearTimeout(toastTimer);
-  toastTimer = null;
-  toastEl.classList.remove('toast--visible');
+function renderFormErrorHtml() {
+  return '<div id="formError" class="form-error" role="alert" tabindex="-1" hidden></div>';
 }
 
-if (toastEl) {
-  toastEl.setAttribute('aria-live', 'polite');
-  toastEl.addEventListener('click', hideToast);
+function createSubmitGuard(containerEl) {
+  let inFlight = false;
+  let savedDisabled = [];
+  const getButtons = () => containerEl ? Array.from(containerEl.querySelectorAll('button')) : [];
+  return {
+    isLocked() { return inFlight; },
+    lock() {
+      if (inFlight) return false;
+      inFlight = true;
+      savedDisabled = getButtons().map(btn => ({ btn, disabled: !!btn.disabled }));
+      savedDisabled.forEach(({ btn }) => { btn.disabled = true; });
+      return true;
+    },
+    unlock() {
+      if (!inFlight) return;
+      inFlight = false;
+      savedDisabled.forEach(({ btn, disabled }) => {
+        if (btn && btn.isConnected) btn.disabled = disabled;
+      });
+      savedDisabled = [];
+    }
+  };
 }
 
-function showToast(message, isError) {
-  if (!toastEl) return;
-  toastEl.textContent = message;
-  toastEl.classList.toggle('toast--error', !!isError);
-  toastEl.classList.add('toast--visible');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, isError ? TOAST_ERROR_MS : TOAST_SUCCESS_MS);
+let savedBackgroundState = null;
+function setBackgroundInert(isInert) {
+  const targets = [headerEl, appEl].filter(Boolean);
+  if (isInert) {
+    if (savedBackgroundState) return;
+    savedBackgroundState = targets.map(el => ({
+      el,
+      inert: el.inert,
+      ariaHidden: typeof el.getAttribute === 'function' ? el.getAttribute('aria-hidden') : null
+    }));
+    targets.forEach(el => {
+      try { el.inert = true; } catch (error) { /* ignore */ }
+      if (typeof el.setAttribute === 'function') el.setAttribute('aria-hidden', 'true');
+    });
+  } else {
+    if (!savedBackgroundState) return;
+    const prev = savedBackgroundState;
+    savedBackgroundState = null;
+    prev.forEach(({ el, inert, ariaHidden }) => {
+      try { el.inert = inert; } catch (error) { /* ignore */ }
+      if (ariaHidden === null) {
+        if (typeof el.removeAttribute === 'function') el.removeAttribute('aria-hidden');
+      } else {
+        if (typeof el.setAttribute === 'function') el.setAttribute('aria-hidden', ariaHidden);
+      }
+    });
+  }
 }
-window.showToast = showToast;
 
 let activeModalCleanup = null;
 
@@ -135,11 +224,12 @@ function showConfirm(message, opts) {
         <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="modalMessage">
           <p class="modal-message" id="modalMessage">${escapeHtml(message)}</p>
           <div class="modal-actions">
-            <button class="btn btn--ghost" id="modalNo" autofocus>${escapeHtml(opts.noLabel || 'Cancel')}</button>
-            <button class="btn ${opts.danger ? 'btn--danger' : 'btn--primary'}" id="modalYes">${escapeHtml(opts.yesLabel || 'Yes')}</button>
+            <button type="button" class="btn btn--ghost" id="modalNo" autofocus>${escapeHtml(opts.noLabel || 'Cancel')}</button>
+            <button type="button" class="btn ${opts.danger ? 'btn--danger' : 'btn--primary'}" id="modalYes">${escapeHtml(opts.yesLabel || 'Yes')}</button>
           </div>
         </div>
       </div>`;
+    setBackgroundInert(true);
     const noBtn = document.getElementById('modalNo');
     const yesBtn = document.getElementById('modalYes');
     const backdrop = document.getElementById('modalBackdrop');
@@ -170,6 +260,7 @@ function showConfirm(message, opts) {
       if (activeModalCleanup === cleanup) activeModalCleanup = null;
       window.removeEventListener('keydown', handleKeyDown);
       modalRoot.innerHTML = '';
+      setBackgroundInert(false);
       if (previousFocus && previousFocus.isConnected && !previousFocus.disabled) previousFocus.focus();
       resolve(val);
     };
@@ -227,7 +318,7 @@ function showPrompt(title, placeholder) {
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'modal-input';
-    input.setAttribute('aria-label', 'Enter value');
+    input.setAttribute('aria-labelledby', 'modalMessage');
     input.id = 'modalInput';
     input.maxLength = 100;
     input.placeholder = placeholder || '';
@@ -236,17 +327,20 @@ function showPrompt(title, placeholder) {
     const errorEl = document.createElement('div');
     errorEl.id = 'modalInputError';
     errorEl.className = 'form-error modal-error';
+    errorEl.setAttribute('role', 'alert');
     errorEl.hidden = true;
 
     const actions = document.createElement('div');
     actions.className = 'modal-actions';
 
     const noBtn = document.createElement('button');
+    noBtn.type = 'button';
     noBtn.className = 'btn btn--ghost';
     noBtn.id = 'modalNo';
     noBtn.textContent = 'Cancel';
 
     const yesBtn = document.createElement('button');
+    yesBtn.type = 'button';
     yesBtn.className = 'btn btn--primary';
     yesBtn.id = 'modalYes';
     yesBtn.textContent = 'Save';
@@ -261,6 +355,7 @@ function showPrompt(title, placeholder) {
 
     modalRoot.innerHTML = '';
     modalRoot.appendChild(backdrop);
+    setBackgroundInert(true);
 
     // Synchronous focus — preserves iOS user-gesture chain for keyboard activation
     input.focus();
@@ -304,6 +399,7 @@ function showPrompt(title, placeholder) {
       if (activeModalCleanup === cleanup) activeModalCleanup = null;
       window.removeEventListener('keydown', handleKeyDown);
       modalRoot.innerHTML = '';
+      setBackgroundInert(false);
       if (previousFocus && previousFocus.isConnected && !previousFocus.disabled) previousFocus.focus();
       resolve(val);
     };
@@ -348,12 +444,6 @@ function merchantOptionsHtml(selected, includeExtra) {
     opts.push(`<option value="${escapeHtml(m)}" ${m === selected ? 'selected' : ''}>${escapeHtml(m)}</option>`);
   });
   return opts.join('');
-}
-
-function setupMerchantSelectListener(selectEl) {
-  selectEl.addEventListener('change', () => {
-    // No special handling needed — __add__ option removed in v9.6
-  });
 }
 
 function renderSummaryTable(rows, total, showMerchants = true, periodStart = '', periodEnd = '') {
@@ -401,13 +491,108 @@ function renderSummaryTable(rows, total, showMerchants = true, periodStart = '',
 /* ---------------- router ---------------- */
 
 const HISTORY_STATE_KEY = 'expenseTrackerRouter';
+const ROUTER_SESSION_ID = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+  ? crypto.randomUUID()
+  : (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
 const state = { stack: [{ view: 'home' }] };
+let routerEntryIndex = 0;
+let minVerifiedEntryIndex = 0;
 let focusOnRender = false;
+let pendingSearchHistoryFlush = null;
+let pendingSearchHistoryCancel = null;
+let asyncActionInFlight = false;
+let forceUpdateInFlight = false;
+
+function flushPendingSearchHistory() {
+  if (typeof pendingSearchHistoryFlush === 'function') {
+    const fn = pendingSearchHistoryFlush;
+    pendingSearchHistoryFlush = null;
+    pendingSearchHistoryCancel = null;
+    fn();
+  }
+}
+
+function cancelPendingSearchHistory() {
+  if (typeof pendingSearchHistoryCancel === 'function') {
+    pendingSearchHistoryCancel();
+  }
+  pendingSearchHistoryFlush = null;
+  pendingSearchHistoryCancel = null;
+}
+
 function topScreen() { return state.stack[state.stack.length - 1]; }
+
+function sanitizeScreenState(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.view !== 'string') return null;
+  const view = raw.view;
+  if (!Screens || !Object.prototype.hasOwnProperty.call(Screens, view) || typeof Screens[view] !== 'function') {
+    return null;
+  }
+  if (view === 'expensesList') {
+    const screen = { view };
+    if (isValidIsoMonthString(raw.month)) screen.month = raw.month;
+    return screen;
+  }
+  if (view === 'searchExpenses') {
+    const screen = { view };
+    if (isValidIsoMonthString(raw.startMonth)) screen.startMonth = raw.startMonth;
+    if (isValidIsoMonthString(raw.endMonth)) screen.endMonth = raw.endMonth;
+    if (typeof raw.query === 'string') screen.query = raw.query.slice(0, 100);
+    return screen;
+  }
+  if (view === 'expenseEdit') {
+    if (typeof raw.id !== 'string' || !raw.id.trim()) return null;
+    return { view, id: raw.id };
+  }
+  if (view === 'categoryRenameForm' || view === 'merchantRenameForm') {
+    if (typeof raw.oldname !== 'string' || !raw.oldname.trim()) return null;
+    return { view, oldname: raw.oldname };
+  }
+  if (view === 'periodChoice' || view === 'rangePicker') {
+    return { view, mode: raw.mode === 'csv' ? 'csv' : 'display' };
+  }
+  if (view === 'summaryResult') {
+    if (!isValidIsoDateString(raw.start) || !isValidIsoDateString(raw.end)) return null;
+    return { view, start: raw.start, end: raw.end };
+  }
+  if (view === 'filteredExpenses') {
+    if (!isValidIsoDateString(raw.start) || !isValidIsoDateString(raw.end)) return null;
+    const screen = { view, start: raw.start, end: raw.end };
+    if (typeof raw.category === 'string') screen.category = raw.category;
+    if (typeof raw.merchant === 'string') screen.merchant = raw.merchant;
+    return screen;
+  }
+  if (view === 'csvTypeChoice' || view === 'csvBothDownload') {
+    if (!isValidIsoDateString(raw.start) || !isValidIsoDateString(raw.end)) return null;
+    const screen = { view, start: raw.start, end: raw.end };
+    if (typeof raw.returnTo === 'string' && Object.prototype.hasOwnProperty.call(Screens, raw.returnTo)) {
+      screen.returnTo = raw.returnTo;
+    }
+    return screen;
+  }
+  return { view };
+}
+
+function sanitizeStack(rawStack) {
+  if (!Array.isArray(rawStack)) return [{ view: 'home' }];
+  const clean = [];
+  for (const item of rawStack) {
+    const sanitized = sanitizeScreenState(item);
+    if (sanitized) clean.push(sanitized);
+  }
+  return clean.length ? clean : [{ view: 'home' }];
+}
+
 function syncBrowserHistory(replace) {
   if (!window.history || typeof window.history.pushState !== 'function') return;
   try {
-    const payload = { [HISTORY_STATE_KEY]: true, stack: state.stack.map(screen => ({ ...screen })) };
+    if (!replace) routerEntryIndex += 1;
+    const payload = {
+      [HISTORY_STATE_KEY]: true,
+      sessionId: ROUTER_SESSION_ID,
+      entryIndex: routerEntryIndex,
+      stack: state.stack.map(screen => ({ ...screen }))
+    };
     if (replace) window.history.replaceState(payload, '', window.location.href);
     else window.history.pushState(payload, '', window.location.href);
   } catch (error) {
@@ -415,21 +600,47 @@ function syncBrowserHistory(replace) {
   }
 }
 
-if (window.history && typeof window.history.replaceState === 'function') {
+function canUseHistoryGo(stepsBack) {
+  const historyState = window.history && window.history.state;
+  return Boolean(
+    historyState &&
+    historyState[HISTORY_STATE_KEY] === true &&
+    historyState.sessionId === ROUTER_SESSION_ID &&
+    typeof historyState.entryIndex === 'number' &&
+    historyState.entryIndex === routerEntryIndex &&
+    JSON.stringify(historyState.stack) === JSON.stringify(state.stack) &&
+    stepsBack > 0 &&
+    stepsBack <= (routerEntryIndex - minVerifiedEntryIndex)
+  );
+}
+
+function bootstrapRouterHistory() {
+  if (!(window.history && typeof window.history.replaceState === 'function')) return;
   const existing = window.history.state;
   if (existing && existing[HISTORY_STATE_KEY] === true && Array.isArray(existing.stack) && existing.stack.length) {
-    state.stack = existing.stack.filter(screen => screen && typeof screen.view === 'string');
-    if (!state.stack.length) state.stack = [{ view: 'home' }];
+    state.stack = sanitizeStack(existing.stack);
+    // Treat restored/duplicated-tab history entries prior to this load as unverified.
+    routerEntryIndex = 0;
+    minVerifiedEntryIndex = 0;
+    syncBrowserHistory(true);
   } else {
     syncBrowserHistory(true);
   }
   window.addEventListener('popstate', event => {
+    cancelPendingSearchHistory();
     const next = event.state;
     if (next && next[HISTORY_STATE_KEY] === true && Array.isArray(next.stack)) {
-      state.stack = next.stack.filter(screen => screen && typeof screen.view === 'string');
-      if (!state.stack.length) state.stack = [{ view: 'home' }];
+      state.stack = sanitizeStack(next.stack);
+      if (next.sessionId === ROUTER_SESSION_ID && typeof next.entryIndex === 'number' && Number.isInteger(next.entryIndex)) {
+        routerEntryIndex = next.entryIndex;
+        if (routerEntryIndex < minVerifiedEntryIndex) minVerifiedEntryIndex = routerEntryIndex;
+      } else {
+        routerEntryIndex += 1;
+        minVerifiedEntryIndex = routerEntryIndex;
+      }
     } else {
       state.stack = [{ view: 'home' }];
+      minVerifiedEntryIndex = routerEntryIndex;
     }
     focusOnRender = true;
     render();
@@ -437,18 +648,17 @@ if (window.history && typeof window.history.replaceState === 'function') {
 }
 
 function navigate(view, params) {
+  flushPendingSearchHistory();
   state.stack.push(Object.assign({ view }, params));
   syncBrowserHistory(false);
   focusOnRender = true;
   render();
 }
 function goBack() {
+  flushPendingSearchHistory();
   if (state.stack.length <= 1) return;
-  const historyState = window.history && window.history.state;
-  const historyIsSynchronized = historyState && historyState[HISTORY_STATE_KEY] === true &&
-    JSON.stringify(historyState.stack) === JSON.stringify(state.stack);
   focusOnRender = true;
-  if (historyIsSynchronized) {
+  if (canUseHistoryGo(1)) {
     window.history.back();
     return;
   }
@@ -460,6 +670,7 @@ function goHome() {
   popToView('home');
 }
 function replaceTop(view, params) {
+  flushPendingSearchHistory();
   state.stack[state.stack.length - 1] = Object.assign({ view }, params);
   syncBrowserHistory(true);
   focusOnRender = true;
@@ -467,18 +678,16 @@ function replaceTop(view, params) {
 }
 
 function popToView(view) {
+  flushPendingSearchHistory();
   const foundIdx = state.stack.map(screen => screen.view).lastIndexOf(view);
   if (foundIdx === -1) {
     navigate(view);
     return;
   }
   const targetStack = state.stack.slice(0, foundIdx + 1);
-  const historyState = window.history && window.history.state;
-  const historyIsSynchronized = historyState && historyState[HISTORY_STATE_KEY] === true &&
-    JSON.stringify(historyState.stack) === JSON.stringify(state.stack);
   const stepsBack = state.stack.length - targetStack.length;
   focusOnRender = true;
-  if (historyIsSynchronized && stepsBack > 0) {
+  if (canUseHistoryGo(stepsBack)) {
     window.history.go(-stepsBack);
     return;
   }
@@ -544,7 +753,7 @@ const Screens = {
       back: true,
       html: `
         <form class="form" id="expenseForm">
-          <div id="formError" class="form-error" hidden></div>
+          ${renderFormErrorHtml()}
           <label class="field">
             <span class="field__label">Date</span>
             <input type="date" id="expDate" value="${escapeHtml(today)}" max="${escapeHtml(today)}" required>
@@ -579,19 +788,18 @@ const Screens = {
           amtInput.focus();
           amtInput.select();
         }
-        const merchSelect = document.getElementById('expMerchant');
-        if (merchSelect) {
-          setupMerchantSelectListener(merchSelect);
-        }
-        document.getElementById('expenseForm').addEventListener('submit', (e) => {
+        const form = document.getElementById('expenseForm');
+        const guard = createSubmitGuard(form);
+        form.addEventListener('submit', (e) => {
           e.preventDefault();
+          if (!guard.lock()) return;
           const date = document.getElementById('expDate').value;
           const amount = document.getElementById('expAmount').value;
           const category = document.getElementById('expCategory').value;
           const merchant = document.getElementById('expMerchant').value;
           const note = document.getElementById('expNote').value;
           const res = Store.addExpense({ date, amount, category, merchant, note });
-          if (!res.ok) { showFormError(res.error); return; }
+          if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
           showToast(res.warning || 'Expense saved.', !!res.warning);
           goHome();
         });
@@ -641,7 +849,7 @@ const Screens = {
       back: true,
       html: `
         <form class="form" id="catAddForm">
-          <div id="formError" class="form-error" hidden></div>
+          ${renderFormErrorHtml()}
           <label class="field">
             <span class="field__label">Category Name</span>
             <input type="text" id="catName" maxlength="100" placeholder="e.g. Pets" required autofocus>
@@ -652,11 +860,14 @@ const Screens = {
           </div>
         </form>`,
       afterRender() {
-        document.getElementById('catAddForm').addEventListener('submit', (e) => {
+        const form = document.getElementById('catAddForm');
+        const guard = createSubmitGuard(form);
+        form.addEventListener('submit', (e) => {
           e.preventDefault();
+          if (!guard.lock()) return;
           const name = document.getElementById('catName').value;
           const res = Store.addCategory(name);
-          if (!res.ok) { showFormError(res.error); return; }
+          if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
           showToast('Category added.');
           popToView('categoriesMenu');
         });
@@ -685,7 +896,7 @@ const Screens = {
       back: true,
       html: `
         <form class="form" id="catRenameForm">
-          <div id="formError" class="form-error" hidden></div>
+          ${renderFormErrorHtml()}
           <label class="field">
             <span class="field__label">New name for "${escapeHtml(p.oldname)}"</span>
             <input type="text" id="catNewName" maxlength="100" value="${escapeHtml(p.oldname)}" required autofocus>
@@ -696,13 +907,26 @@ const Screens = {
           </div>
         </form>`,
       afterRender() {
-        document.getElementById('catRenameForm').addEventListener('submit', async (e) => {
+        const form = document.getElementById('catRenameForm');
+        const guard = createSubmitGuard(form);
+        form.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const newName = document.getElementById('catNewName').value;
-          const confirmed = await showConfirm(`Rename "${p.oldname}" to "${newName.trim()}"? This updates all past expenses.`);
-          if (!confirmed) return;
+          if (guard.isLocked()) return;
+          const rawNewName = document.getElementById('catNewName').value;
+          const newName = (rawNewName || '').trim();
+          if (!newName) { showFormError('Please enter a new name.'); return; }
+          if (newName.length > 100) { showFormError('Category names must be 100 characters or fewer.'); return; }
+          if (newName === p.oldname) { showFormError('New name must be different from current name.'); return; }
+          const otherCategories = Store.getCategories().filter(c => c !== p.oldname);
+          if (Store.categoryExists(newName, otherCategories)) {
+            showFormError(`Category "${newName}" is reserved or already exists. Please choose a different name.`);
+            return;
+          }
+          if (!guard.lock()) return;
+          const confirmed = await showConfirm(`Rename "${p.oldname}" to "${newName}"? This updates all past expenses.`);
+          if (!confirmed) { guard.unlock(); return; }
           const res = Store.renameCategory(p.oldname, newName);
-          if (!res.ok) { showFormError(res.error); return; }
+          if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
           showToast('Category renamed.');
           popToView('categoriesMenu');
         });
@@ -734,7 +958,7 @@ const Screens = {
       back: true,
       html: `
         <form class="form" id="merchAddForm">
-          <div id="formError" class="form-error" hidden></div>
+          ${renderFormErrorHtml()}
           <label class="field">
             <span class="field__label">Merchant Name</span>
             <input type="text" id="merchName" maxlength="100" placeholder="e.g. Central" required autofocus>
@@ -745,11 +969,14 @@ const Screens = {
           </div>
         </form>`,
       afterRender() {
-        document.getElementById('merchAddForm').addEventListener('submit', (e) => {
+        const form = document.getElementById('merchAddForm');
+        const guard = createSubmitGuard(form);
+        form.addEventListener('submit', (e) => {
           e.preventDefault();
+          if (!guard.lock()) return;
           const name = document.getElementById('merchName').value;
           const res = Store.addMerchant(name);
-          if (!res.ok) { showFormError(res.error); return; }
+          if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
           showToast('Merchant added.');
           popToView('categoriesMenu');
         });
@@ -778,7 +1005,7 @@ const Screens = {
       back: true,
       html: `
         <form class="form" id="merchRenameForm">
-          <div id="formError" class="form-error" hidden></div>
+          ${renderFormErrorHtml()}
           <label class="field">
             <span class="field__label">New name for "${escapeHtml(p.oldname)}"</span>
             <input type="text" id="merchNewName" maxlength="100" value="${escapeHtml(p.oldname)}" required autofocus>
@@ -789,13 +1016,26 @@ const Screens = {
           </div>
         </form>`,
       afterRender() {
-        document.getElementById('merchRenameForm').addEventListener('submit', async (e) => {
+        const form = document.getElementById('merchRenameForm');
+        const guard = createSubmitGuard(form);
+        form.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const newName = document.getElementById('merchNewName').value;
-          const confirmed = await showConfirm(`Rename "${p.oldname}" to "${newName.trim()}"? This updates all past expenses.`);
-          if (!confirmed) return;
+          if (guard.isLocked()) return;
+          const rawNewName = document.getElementById('merchNewName').value;
+          const newName = (rawNewName || '').trim();
+          if (!newName) { showFormError('Please enter a new name.'); return; }
+          if (newName.length > 100) { showFormError('Merchant names must be 100 characters or fewer.'); return; }
+          if (newName === p.oldname) { showFormError('New name must be different from current name.'); return; }
+          const otherMerchants = Store.getMerchants().filter(m => m !== p.oldname);
+          if (Store.merchantExists(newName, otherMerchants)) {
+            showFormError(`Merchant "${newName}" already exists. Please choose a different name.`);
+            return;
+          }
+          if (!guard.lock()) return;
+          const confirmed = await showConfirm(`Rename "${p.oldname}" to "${newName}"? This updates all past expenses.`);
+          if (!confirmed) { guard.unlock(); return; }
           const res = Store.renameMerchant(p.oldname, newName);
-          if (!res.ok) { showFormError(res.error); return; }
+          if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
           showToast('Merchant renamed.');
           popToView('categoriesMenu');
         });
@@ -896,22 +1136,63 @@ const Screens = {
           qInput.focus();
           qInput.select();
           setTimeout(() => {
-            if (document.activeElement !== qInput) {
+            if (qInput.isConnected && document.activeElement !== qInput) {
               qInput.focus();
               qInput.select();
             }
           }, 50);
         }
 
-        function renderResults() {
+        const SEARCH_PAGE_SIZE = 200;
+        const allExpensesSnapshot = Store.getExpenses();
+        let searchDisplayLimit = SEARCH_PAGE_SIZE;
+        let historyDebounceTimer = null;
+
+        const commitHistoryNow = () => {
+          if (historyDebounceTimer !== null) {
+            clearTimeout(historyDebounceTimer);
+            historyDebounceTimer = null;
+          }
+          if (topScreen().view !== 'searchExpenses') return;
+          syncBrowserHistory(true);
+        };
+
+        const cancelHistoryTimer = () => {
+          if (historyDebounceTimer !== null) {
+            clearTimeout(historyDebounceTimer);
+            historyDebounceTimer = null;
+          }
+        };
+
+        const scheduleHistorySync = () => {
+          cancelHistoryTimer();
+          pendingSearchHistoryFlush = commitHistoryNow;
+          pendingSearchHistoryCancel = cancelHistoryTimer;
+          historyDebounceTimer = setTimeout(() => {
+            historyDebounceTimer = null;
+            if (pendingSearchHistoryFlush === commitHistoryNow) {
+              pendingSearchHistoryFlush = null;
+              pendingSearchHistoryCancel = null;
+            }
+            if (topScreen().view !== 'searchExpenses') return;
+            syncBrowserHistory(true);
+          }, 300);
+        };
+
+        function renderResults(opts) {
+          opts = opts || {};
           const sm = startInput.value;
           const em = endInput.value;
           const q = qInput.value;
+          if (opts.resetLimit) searchDisplayLimit = SEARCH_PAGE_SIZE;
           topScreen().startMonth = sm;
           topScreen().endMonth = em;
           topScreen().query = q;
-          // Keep browser history aligned with the updated search route state.
-          syncBrowserHistory(true);
+          if (opts.syncNow) {
+            commitHistoryNow();
+          } else if (opts.debounceHistory) {
+            scheduleHistorySync();
+          }
           const statusEl = document.getElementById('searchStatus');
           const setStatus = (message) => {
             if (statusEl) statusEl.textContent = message;
@@ -929,17 +1210,23 @@ const Screens = {
             return;
           }
 
-          const results = Store.searchExpenses(sm, em, q);
+          const results = Store.searchExpenses(sm, em, q, allExpensesSnapshot);
           if (results.length === 0) {
             resultsContainer.innerHTML = `<div class="empty-state">No matching expenses found.</div>`;
             setStatus('No matching expenses found.');
             return;
           }
 
+          const visible = results.slice(0, searchDisplayLimit);
+          const remaining = results.length - visible.length;
+          const infoText = remaining > 0
+            ? `Showing ${visible.length} of ${results.length} item${results.length === 1 ? '' : 's'}`
+            : `Found ${results.length} item${results.length === 1 ? '' : 's'}`;
+
           resultsContainer.innerHTML = `
-            <div class="search-results-info">Found ${results.length} item${results.length === 1 ? '' : 's'}</div>
+            <div class="search-results-info">${infoText}</div>
             <ul class="expense-list">
-              ${results.map(e => `
+              ${visible.map(e => `
                 <li><button type="button" class="expense-row" data-action="nav" data-view="expenseEdit" data-id="${escapeHtml(e.id)}">
                   <span class="expense-row__main">
                     <span class="expense-row__cat">${escapeHtml(e.category)}${e.merchant ? ` <span class="expense-row__merchant">&middot; ${escapeHtml(e.merchant)}</span>` : ''}</span>
@@ -948,15 +1235,24 @@ const Screens = {
                   </span>
                   <span class="expense-row__amt">${formatTHB(e.amount)}</span>
                 </button></li>`).join('')}
-            </ul>`;
+            </ul>
+            ${remaining > 0 ? `<div class="form-actions"><button type="button" class="btn btn--ghost" id="searchShowMore">Show more (${remaining} remaining)</button></div>` : ''}`;
+          const showMoreBtn = document.getElementById('searchShowMore');
+          if (showMoreBtn) {
+            showMoreBtn.addEventListener('click', () => {
+              searchDisplayLimit += SEARCH_PAGE_SIZE;
+              renderResults({ syncNow: false });
+            });
+          }
           setStatus(`Found ${results.length} item${results.length === 1 ? '' : 's'}.`);
         }
 
-        startInput.addEventListener('change', renderResults);
-        endInput.addEventListener('change', renderResults);
-        qInput.addEventListener('input', renderResults);
+        startInput.addEventListener('change', () => renderResults({ resetLimit: true, syncNow: true }));
+        endInput.addEventListener('change', () => renderResults({ resetLimit: true, syncNow: true }));
+        qInput.addEventListener('input', () => renderResults({ resetLimit: true, debounceHistory: true }));
+        qInput.addEventListener('blur', commitHistoryNow);
 
-        renderResults();
+        renderResults({ syncNow: false });
       }
     };
   },
@@ -966,15 +1262,17 @@ const Screens = {
     if (!record) {
       return { title: 'Edit Expense', back: true, html: `<div class="empty-state">This expense no longer exists.</div>` };
     }
-    const isOrphan = record.category === Store.RESERVED_CATEGORY;
-    const maxDate = record.date > Store.todayISO() ? record.date : Store.todayISO();
+    const selectableCategories = Store.getSelectableCategories();
+    const isOrphan = record.category === Store.RESERVED_CATEGORY || !selectableCategories.includes(record.category);
+    const tomorrow = Store.tomorrowISO();
+    const maxDate = record.date > tomorrow ? record.date : tomorrow;
     return {
       title: 'Edit Expense',
       back: true,
       html: `
         <form class="form" id="expenseEditForm">
-          <div id="formError" class="form-error" hidden></div>
-          ${isOrphan ? `<div class="section-hint" role="note">The category for this expense was removed. Choose an active category before saving changes.</div>` : ''}
+          ${renderFormErrorHtml()}
+          ${isOrphan ? `<div class="section-hint" role="note">The category "${escapeHtml(record.category)}" is no longer active. Choose an active category before saving changes.</div>` : ''}
           <label class="field">
             <span class="field__label">Date</span>
             <input type="date" id="editDate" value="${escapeHtml(record.date)}" max="${escapeHtml(maxDate)}" required>
@@ -985,7 +1283,7 @@ const Screens = {
           </label>
           <label class="field">
             <span class="field__label">Category</span>
-            <select id="editCategory" required>${categoryOptionsHtml(isOrphan ? '' : record.category, isOrphan ? '' : record.category)}</select>
+            <select id="editCategory" required>${categoryOptionsHtml(isOrphan ? '' : record.category, '')}</select>
           </label>
           <label class="field">
             <span class="field__label">Merchant (optional)</span>
@@ -1005,10 +1303,8 @@ const Screens = {
           </div>
         </form>`,
       afterRender() {
-        const editMerchSelect = document.getElementById('editMerchant');
-        if (editMerchSelect) {
-          setupMerchantSelectListener(editMerchSelect);
-        }
+        const form = document.getElementById('expenseEditForm');
+        const guard = createSubmitGuard(form);
         const catSelect = document.getElementById('editCategory');
         const saveBtn = document.getElementById('editSaveBtn');
         if (isOrphan && catSelect && saveBtn) {
@@ -1018,27 +1314,30 @@ const Screens = {
           catSelect.addEventListener('change', syncSaveState);
           syncSaveState();
         }
-        document.getElementById('expenseEditForm').addEventListener('submit', (e) => {
+        form.addEventListener('submit', (e) => {
           e.preventDefault();
+          if (!guard.lock()) return;
           const date = document.getElementById('editDate').value;
           const amount = document.getElementById('editAmount').value;
           const category = document.getElementById('editCategory').value;
           const merchant = document.getElementById('editMerchant').value;
           const note = document.getElementById('editNote').value;
           const res = Store.updateExpense(record.id, { date, amount, category, merchant, note });
-          if (!res.ok) { showFormError(res.error); return; }
+          if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
           showToast(res.warning || 'Expense updated.', !!res.warning);
           goBack();
         });
         document.getElementById('cancelExpBtn').addEventListener('click', () => {
+          if (guard.isLocked()) return;
           goBack();
         });
         document.getElementById('deleteExpBtn').addEventListener('click', async () => {
+          if (!guard.lock()) return;
           const confirmed = await showConfirm('Delete this expense? This cannot be undone.', { danger: true, yesLabel: 'Delete' });
-          if (!confirmed) return;
+          if (!confirmed) { guard.unlock(); return; }
           const res = Store.deleteExpense(record.id);
-          if (!res.ok) { showToast(res.error, true); return; }
-          showToast('Expense deleted.');
+          if (!res.ok) { guard.unlock(); showToast(res.error, true); return; }
+          showToast(res.deleted === false ? 'Expense already deleted.' : 'Expense deleted.');
           goBack();
         });
       }
@@ -1085,20 +1384,21 @@ const Screens = {
 
   rangePicker(p) {
     const today = Store.todayISO();
+    const tomorrow = Store.tomorrowISO();
     const firstOfMonth = today.slice(0, 8) + '01';
     return {
       title: 'Choose Period',
       back: true,
       html: `
         <form class="form" id="rangeForm">
-          <div id="formError" class="form-error" hidden></div>
+          ${renderFormErrorHtml()}
           <label class="field">
             <span class="field__label">From</span>
-            <input type="date" id="rangeStart" value="${escapeHtml(firstOfMonth)}" max="${escapeHtml(today)}" required>
+            <input type="date" id="rangeStart" value="${escapeHtml(firstOfMonth)}" max="${escapeHtml(tomorrow)}" required>
           </label>
           <label class="field">
             <span class="field__label">To</span>
-            <input type="date" id="rangeEnd" value="${escapeHtml(today)}" max="${escapeHtml(today)}" required>
+            <input type="date" id="rangeEnd" value="${escapeHtml(today)}" max="${escapeHtml(tomorrow)}" required>
           </label>
           <div class="form-actions">
             <button type="button" class="btn btn--ghost" data-action="goBack">Cancel</button>
@@ -1110,7 +1410,12 @@ const Screens = {
           e.preventDefault();
           const start = document.getElementById('rangeStart').value;
           const end = document.getElementById('rangeEnd').value;
-          if (start > end) { showFormError('"From" date must be before "To" date.'); return; }
+          if (!isValidIsoDateString(start) || !isValidIsoDateString(end)) {
+            showFormError('Please enter valid dates.');
+            return;
+          }
+          if (start > end) { showFormError('"From" date must be before or equal to "To" date.'); return; }
+          if (end > tomorrow) { showFormError('"To" date cannot be after tomorrow.'); return; }
           if (p.mode === 'csv') {
             navigate('csvTypeChoice', { start, end, returnTo: 'summaryMenu' });
           } else {
@@ -1200,17 +1505,22 @@ const Screens = {
 
   changeColor(p) {
     const currentColor = Store.getAccentColor();
+    const initialDisplayColor = Store.hasAccessibleAccentContrast(currentColor)
+      ? currentColor
+      : (Store.DEFAULT_ACCENT_COLOR || '#0866CB');
+    const initialLowContrast = !Store.hasAccessibleAccentContrast(currentColor);
     return {
       title: 'Change color',
       back: true,
       html: `
-        <form class="form" id="changeColorForm">
-          <div id="formError" class="form-error" hidden></div>
+        <form class="form" id="changeColorForm" novalidate>
+          ${renderFormErrorHtml()}
+          <div id="colorContrastWarn" class="form-warning" role="status" aria-live="polite" ${initialLowContrast ? '' : 'hidden'}>White text on this color is below the 4.5:1 accessibility contrast minimum. Choose a darker color to save.</div>
           <label class="field">
             <span class="field__label">Theme Accent Color</span>
             <div class="color-picker-row">
-              <input type="color" id="colorPicker" value="${escapeHtml(currentColor)}">
-              <input type="text" id="colorHex" value="${escapeHtml(currentColor)}" maxlength="7" placeholder="#0866CB" required pattern="^#[0-9A-Fa-f]{6}$" autocomplete="off" spellcheck="false">
+              <input type="color" id="colorPicker" value="${escapeHtml(initialDisplayColor)}">
+              <input type="text" id="colorHex" value="${escapeHtml(currentColor)}" maxlength="7" placeholder="#0866CB" autocomplete="off" spellcheck="false">
             </div>
           </label>
           <div class="form-actions">
@@ -1223,40 +1533,65 @@ const Screens = {
         const hexInput = document.getElementById('colorHex');
         const form = document.getElementById('changeColorForm');
         const cancelBtn = document.getElementById('colorCancelBtn');
+        const warnEl = document.getElementById('colorContrastWarn');
+        const guard = createSubmitGuard(form);
+
+        const updateContrastWarning = (hex) => {
+          if (!warnEl) return;
+          if (/^#[0-9A-Fa-f]{6}$/.test(hex) && !Store.hasAccessibleAccentContrast(hex)) {
+            warnEl.hidden = false;
+          } else {
+            warnEl.hidden = true;
+          }
+        };
 
         picker.addEventListener('input', (e) => {
           const val = e.target.value;
           hexInput.value = val.toUpperCase();
-          applyAccentColor(val);
+          applyAccentColor(val, { preview: true });
+          updateContrastWarning(val);
         });
 
         hexInput.addEventListener('input', (e) => {
           let val = e.target.value.trim();
-          if (!val.startsWith('#') && val.length > 0) val = '#' + val;
+          if (val && !val.startsWith('#')) val = '#' + val;
           if (/^#[0-9A-Fa-f]{6}$/.test(val)) {
             picker.value = val;
-            applyAccentColor(val);
+            applyAccentColor(val, { preview: true });
+            updateContrastWarning(val);
+          } else {
+            updateContrastWarning('');
           }
         });
 
         cancelBtn.addEventListener('click', () => {
+          if (guard.isLocked()) return;
           applyAccentColor(currentColor);
           goBack();
         });
 
         form.addEventListener('submit', (e) => {
           e.preventDefault();
+          if (!guard.lock()) return;
           let val = hexInput.value.trim();
-          if (!val.startsWith('#')) val = '#' + val;
-          if (!accentHasSufficientContrast(val)) {
+          if (val && !val.startsWith('#')) val = '#' + val;
+          if (!/^#[0-9A-Fa-f]{6}$/.test(val)) {
+            guard.unlock();
+            showFormError('Enter a color in #RRGGBB format.');
+            return;
+          }
+          if (!Store.hasAccessibleAccentContrast(val)) {
+            guard.unlock();
             showFormError('Choose a darker accent color. White text on this color is below the 4.5:1 accessibility contrast minimum.');
             return;
           }
           const res = Store.setAccentColor(val);
           if (!res.ok) {
+            guard.unlock();
             showFormError(res.error);
             return;
           }
+          legacyAccentNoticeShown = false;
           applyAccentColor(val);
           showToast('Color saved.');
           goBack();
@@ -1285,6 +1620,23 @@ const Screens = {
     };
   },
 
+  csvBothDownload(p) {
+    return {
+      title: 'Download CSV Files',
+      back: true,
+      html: `
+        <section class="backup-section">
+          <div class="period-label">${formatDateDisplay(p.start)} &ndash; ${formatDateDisplay(p.end)}</div>
+          <p class="section-hint">Tap each button separately so Safari and mobile browsers save both files reliably.</p>
+          <div class="form-actions form-actions--stacked">
+            <button type="button" class="btn btn--primary" data-action="downloadSingleCSV" data-start="${escapeHtml(p.start)}" data-end="${escapeHtml(p.end)}" data-csvtype="summary">Download Summary CSV</button>
+            <button type="button" class="btn btn--primary" data-action="downloadSingleCSV" data-start="${escapeHtml(p.start)}" data-end="${escapeHtml(p.end)}" data-csvtype="detailed">Download Detailed CSV</button>
+            <button type="button" class="btn btn--ghost" data-action="finishCSVBoth" data-returnto="${escapeHtml(p.returnTo || '')}">Done</button>
+          </div>
+        </section>`
+    };
+  },
+
   backup() {
     return {
       title: 'Backup & Restore',
@@ -1293,40 +1645,61 @@ const Screens = {
         <section class="backup-section">
           <h2 class="section-title">Export</h2>
           <p class="section-hint">Saves all categories and expenses to one JSON file. Keep it somewhere safe &mdash; this is your only way to recover data if it's ever cleared from this iPhone.</p>
-          <button class="btn btn--primary" data-action="exportBackup">Export All Data (JSON)</button>
+          <button type="button" class="btn btn--primary" data-action="exportBackup">Export All Data (JSON)</button>
         </section>
         <section class="backup-section">
           <h2 class="section-title">Restore</h2>
           <p class="section-hint">Restoring will overwrite everything currently on this device.</p>
-          <label class="btn btn--ghost file-btn">
-            Choose Backup File
-            <input type="file" id="restoreFile" accept="application/json,.json" hidden>
-          </label>
+          <button type="button" class="btn btn--ghost file-btn" id="chooseBackupBtn" data-action="chooseBackupFile">Choose Backup File</button>
+          <input type="file" id="restoreFile" accept="application/json,.json" hidden>
         </section>`,
       afterRender() {
-        document.getElementById('restoreFile').addEventListener('change', async (e) => {
+        const chooseBtn = document.getElementById('chooseBackupBtn');
+        const restoreInput = document.getElementById('restoreFile');
+        let restoreInFlight = false;
+        restoreInput.addEventListener('change', async (e) => {
+          if (restoreInFlight) { e.target.value = ''; return; }
           const file = e.target.files[0];
           if (!file) return;
-          if (file.size > MAX_BACKUP_FILE_BYTES) {
+          if (file.size > Store.MAX_BACKUP_BYTES) {
             e.target.value = '';
             showToast('Backup file is too large to restore (maximum 5 MB).', true);
             return;
           }
+          restoreInFlight = true;
+          if (chooseBtn) chooseBtn.disabled = true;
           let text;
           try {
             text = await file.text();
           } catch (error) {
             e.target.value = '';
+            restoreInFlight = false;
+            if (chooseBtn) chooseBtn.disabled = false;
             showToast('Unable to read the selected backup file.', true);
             return;
           }
           const confirmed = await showConfirm('This will overwrite all current data with the backup file. Continue?', { danger: true, yesLabel: 'Restore' });
-          if (!confirmed) { e.target.value = ''; return; }
+          if (!confirmed) {
+            e.target.value = '';
+            restoreInFlight = false;
+            if (chooseBtn) chooseBtn.disabled = false;
+            return;
+          }
           const res = Store.importBackup(text);
           e.target.value = '';
-          if (!res.ok) { showToast(res.error, true); return; }
+          if (!res.ok) {
+            restoreInFlight = false;
+            if (chooseBtn) chooseBtn.disabled = false;
+            showToast(res.error, true);
+            return;
+          }
+          legacyAccentNoticeShown = false;
           applyAccentColor();
-          showToast('Data restored.');
+          if (!Store.hasAccessibleAccentContrast(Store.getAccentColor())) {
+            showToast('Data restored. Your backup accent color has low contrast; using the default blue.', false, TOAST_ERROR_MS);
+          } else {
+            showToast('Data restored.');
+          }
           goHome();
         });
       }
@@ -1339,18 +1712,22 @@ const Screens = {
 function showFormError(msg) {
   const el = document.getElementById('formError');
   if (!el) { showToast(msg, true); return; }
-  el.textContent = msg;
+  el.textContent = '';
   el.hidden = false;
+  el.textContent = msg;
+  if (typeof el.focus === 'function') {
+    try { el.focus({ preventScroll: true }); }
+    catch (error) { try { el.focus(); } catch (focusError) { /* ignore */ } }
+  }
 }
 
 function exportCSVForRange(start, end, csvType) {
   const items = Store.getExpensesInRange(start, end);
   const label = `${start}_to_${end}`;
-  if (csvType === 'summary' || csvType === 'both') {
+  if (csvType === 'summary') {
     const rows = Store.summarizeByCategoryAndMerchant(items);
     downloadTextFile(`expenses_summary_${label}.csv`, 'text/csv', Store.summaryToCSV(rows));
-  }
-  if (csvType === 'detailed' || csvType === 'both') {
+  } else if (csvType === 'detailed') {
     downloadTextFile(`expenses_detailed_${label}.csv`, 'text/csv', Store.expensesToCSV(items));
   }
 }
@@ -1370,22 +1747,34 @@ async function handleAction(actionEl) {
     return;
   }
   if (action === 'recoveryRestoreOriginal') {
+    if (asyncActionInFlight) return;
+    asyncActionInFlight = true;
     const confirmed = await showConfirm('Restore the original storage snapshot captured before the failed operation? This will replace the partial transaction values.', { yesLabel: 'Restore snapshot' });
-    if (!confirmed) return;
+    if (!confirmed) { asyncActionInFlight = false; return; }
     const result = Store.restoreRecoverySnapshot();
+    asyncActionInFlight = false;
     if (!result.ok) { showToast(result.error, true); render(); return; }
     showToast('Original storage snapshot restored.');
     goHome();
     return;
   }
   if (action === 'recoveryReset') {
+    if (asyncActionInFlight) return;
+    asyncActionInFlight = true;
     const confirmed = await showConfirm('Reset the invalid storage entries to defaults? Export the raw recovery data first. Valid entries will be kept.', { danger: true, yesLabel: 'Reset invalid entries' });
-    if (!confirmed) return;
+    if (!confirmed) { asyncActionInFlight = false; return; }
     const result = Store.resetRecoveryData();
+    asyncActionInFlight = false;
     if (!result.ok) { showToast(result.error, true); return; }
     if (searchBtn) searchBtn.hidden = false;
     showToast('Invalid entries reset.');
     goHome();
+    return;
+  }
+
+  if (action === 'chooseBackupFile') {
+    const input = document.getElementById('restoreFile');
+    if (input) input.click();
     return;
   }
 
@@ -1401,8 +1790,52 @@ async function handleAction(actionEl) {
   if (action === 'goBack') { goBack(); return; }
 
   if (action === 'forceUpdate') {
+    if (forceUpdateInFlight) return;
+    if (navigator.onLine === false) {
+      showToast('You are offline. Connect to the internet before forcing an update.', true);
+      return;
+    }
+    const confirmed = await showConfirm('Reset the offline cache and reload the latest version? Requires an internet connection.', { yesLabel: 'Update now' });
+    if (!confirmed) return;
+    if (forceUpdateInFlight) return;
+    if (navigator.onLine === false) {
+      showToast('You are offline. Connect to the internet before forcing an update.', true);
+      return;
+    }
+    forceUpdateInFlight = true;
+    const originalText = actionEl.textContent;
+    actionEl.disabled = true;
     actionEl.classList.add('updating');
     actionEl.textContent = 'Updating...';
+    const restoreButton = () => {
+      forceUpdateInFlight = false;
+      actionEl.disabled = false;
+      actionEl.classList.remove('updating');
+      actionEl.textContent = originalText;
+    };
+    let probeOk = false;
+    let probeTimer = null;
+    try {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      if (controller) {
+        probeTimer = setTimeout(() => controller.abort(), 4000);
+      }
+      const probe = await fetch('./manifest.json', {
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {})
+      });
+      probeOk = !!(probe && probe.ok);
+    } catch (err) {
+      console.warn('Force update connectivity check failed:', err);
+      probeOk = false;
+    } finally {
+      if (probeTimer !== null) clearTimeout(probeTimer);
+    }
+    if (!probeOk) {
+      restoreButton();
+      showToast('Unable to reach the server. Offline cache was kept intact.', true);
+      return;
+    }
     try {
       if ('serviceWorker' in navigator) {
         const registration = await navigator.serviceWorker.getRegistration();
@@ -1414,6 +1847,9 @@ async function handleAction(actionEl) {
       }
     } catch (err) {
       console.error('Force update failed:', err);
+      restoreButton();
+      showToast('Force update failed. Please try again.', true);
+      return;
     }
     window.location.reload();
     return;
@@ -1433,7 +1869,9 @@ async function handleAction(actionEl) {
     const month = Store.currentMonthISO();
     const [y, m] = month.split('-');
     const start = `${y}-${m}-01`;
-    const end = Store.todayISO();
+    const monthEnd = lastDayOfMonthISO(month);
+    const tomorrow = Store.tomorrowISO();
+    const end = tomorrow < monthEnd ? tomorrow : monthEnd;
     if (actionEl.dataset.mode === 'csv') {
       navigate('csvTypeChoice', { start, end, returnTo: 'summaryMenu' });
     } else {
@@ -1444,8 +1882,25 @@ async function handleAction(actionEl) {
 
   if (action === 'exportCSVChoice') {
     const { start, end, csvtype, returnto } = actionEl.dataset;
+    if (csvtype === 'both') {
+      navigate('csvBothDownload', { start, end, returnTo: returnto || '' });
+      return;
+    }
     exportCSVForRange(start, end, csvtype);
     showToast('CSV downloaded.');
+    if (returnto) popToView(returnto); else goBack();
+    return;
+  }
+
+  if (action === 'downloadSingleCSV') {
+    const { start, end, csvtype } = actionEl.dataset;
+    exportCSVForRange(start, end, csvtype);
+    showToast(csvtype === 'summary' ? 'Summary CSV downloaded.' : 'Detailed CSV downloaded.');
+    return;
+  }
+
+  if (action === 'finishCSVBoth') {
+    const returnto = actionEl.dataset.returnto;
     if (returnto) popToView(returnto); else goBack();
     return;
   }
@@ -1458,13 +1913,16 @@ async function handleAction(actionEl) {
   }
 
   if (action === 'deleteCategory') {
+    if (asyncActionInFlight) return;
+    asyncActionInFlight = true;
     const name = actionEl.dataset.name;
     const confirmed = await showConfirm(
       `Delete category "${name}"? Past expenses in this category will be moved to "${Store.RESERVED_CATEGORY}".`,
       { danger: true, yesLabel: 'Delete' }
     );
-    if (!confirmed) return;
+    if (!confirmed) { asyncActionInFlight = false; return; }
     const res = Store.deleteCategory(name);
+    asyncActionInFlight = false;
     if (!res.ok) { showToast(res.error, true); return; }
     showToast('Category deleted.');
     popToView('categoriesMenu');
@@ -1472,13 +1930,16 @@ async function handleAction(actionEl) {
   }
 
   if (action === 'deleteMerchant') {
+    if (asyncActionInFlight) return;
+    asyncActionInFlight = true;
     const name = actionEl.dataset.name;
     const confirmed = await showConfirm(
       `Delete merchant "${name}"? This will remove this merchant from all past expenses.`,
       { danger: true, yesLabel: 'Delete' }
     );
-    if (!confirmed) return;
+    if (!confirmed) { asyncActionInFlight = false; return; }
     const res = Store.deleteMerchant(name);
+    asyncActionInFlight = false;
     if (!res.ok) { showToast(res.error, true); return; }
     showToast('Merchant deleted.');
     popToView('categoriesMenu');
@@ -1512,8 +1973,20 @@ backBtn.addEventListener('click', goBack);
 if (searchBtn) {
   searchBtn.addEventListener('click', () => {
     const currentScreen = topScreen();
-    const currentMonth = currentScreen.month || Store.currentMonthISO();
-    navigate('searchExpenses', { startMonth: currentMonth, endMonth: Store.currentMonthISO() });
+    if (currentScreen.view === 'searchExpenses') {
+      const qInput = document.getElementById('searchInput');
+      if (qInput) {
+        qInput.focus();
+        qInput.select();
+      }
+      return;
+    }
+    const currMonth = Store.currentMonthISO();
+    if (currentScreen.view === 'expensesList' && isValidIsoMonthString(currentScreen.month) && currentScreen.month <= currMonth) {
+      navigate('searchExpenses', { startMonth: currentScreen.month, endMonth: currMonth });
+    } else {
+      navigate('searchExpenses', {});
+    }
   });
 }
 if (homeBtn) {
@@ -1551,6 +2024,8 @@ function hasTransientUi() {
 }
 
 function renderUnbatched() {
+  cancelPendingSearchHistory();
+  asyncActionInFlight = false;
   // A route change must not leave a modal promise pending or its key listener attached.
   closeActiveModal(false);
   if (Store.getRecoveryState()) {
@@ -1628,6 +2103,7 @@ window.onStoreUpdated = function () {
   render();
 };
 
+bootstrapRouterHistory();
 render();
 
 })();

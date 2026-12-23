@@ -1,27 +1,34 @@
 // App release and cache revision are independent; increment the cache revision when app-shell assets or SW behavior change.
 const CACHE_PREFIX = 'expense-tracker-';
-const CACHE_NAME = 'expense-tracker-v26';
-const APP_SHELL = [
+const CACHE_NAME = 'expense-tracker-v27';
+const CORE_SHELL = [
   './',
   './index.html',
   './css/style.css',
   './js/store.js',
   './js/app.js',
   './js/sw-register.js',
-  './manifest.json',
-  './icons/icon-192.png',
-  './icons/icon-512.png'
+  './manifest.json'
 ];
+const OPTIONAL_SHELL = [
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-192.png',
+  './icons/icon-maskable-512.png'
+];
+const APP_SHELL = CORE_SHELL.concat(OPTIONAL_SHELL);
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache =>
-      Promise.all(APP_SHELL.map(url =>
+    caches.open(CACHE_NAME).then(cache => {
+      const corePromise = Promise.all(CORE_SHELL.map(url => cache.add(url)));
+      const optionalPromise = Promise.all(OPTIONAL_SHELL.map(url =>
         cache.add(url).catch(error => {
-          console.warn('Service worker failed to pre-cache:', url, error);
+          console.warn('Service worker failed to pre-cache optional asset:', url, error);
         })
-      ))
-    )
+      ));
+      return Promise.all([corePromise, optionalPromise]);
+    })
   );
 });
 

@@ -24,6 +24,9 @@ const Store = (function () {
 
   const DEFAULT_MERCHANTS = ['Lazada', 'Shopee'];
 
+  const DEFAULT_ACCENT_COLOR = '#0866CB';
+  const MIN_ACCENT_CONTRAST = 4.5;
+
   const cache = {};
   const KNOWN_KEYS = Object.values(STORAGE_KEYS);
   const DEFAULT_VALUES = {
@@ -31,15 +34,99 @@ const Store = (function () {
     [STORAGE_KEYS.expenses]: [],
     [STORAGE_KEYS.merchants]: DEFAULT_MERCHANTS.slice(),
     [STORAGE_KEYS.showMerchants]: true,
-    [STORAGE_KEYS.accentColor]: '#0866CB'
+    [STORAGE_KEYS.accentColor]: DEFAULT_ACCENT_COLOR
   };
   const MAX_EXPENSES = 50000;
   const MAX_LABELS = 500;
   const MAX_TEXT_LENGTH = 500;
   const MAX_AMOUNT = Number.MAX_SAFE_INTEGER / 100;
-  const MAX_BACKUP_CHARS = 6 * 1024 * 1024;
+  const MAX_BACKUP_BYTES = 5 * 1024 * 1024;
   const SAFE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+  const HEX_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
+  const RESERVED_CATEGORY_LOWER = RESERVED_CATEGORY.toLowerCase();
+  const LEGACY_RESERVED_CATEGORY_LOWER = LEGACY_RESERVED_CATEGORY.toLowerCase();
   let recoveryState = null;
+
+  function isReservedCategoryName(name) {
+    if (typeof name !== 'string') return false;
+    const target = name.trim().toLowerCase();
+    return target === RESERVED_CATEGORY_LOWER || target === LEGACY_RESERVED_CATEGORY_LOWER;
+  }
+
+  function utf8ByteLength(str) {
+    if (typeof TextEncoder === 'function') {
+      return new TextEncoder().encode(str).length;
+    }
+    let bytes = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (code < 0x80) {
+        bytes += 1;
+      } else if (code < 0x800) {
+        bytes += 2;
+      } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          bytes += 4;
+          i++;
+        } else {
+          bytes += 3;
+        }
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  function hexToRgb(hex) {
+    if (typeof hex !== 'string' || !HEX_COLOR_PATTERN.test(hex)) return null;
+    const c = hex.slice(1);
+    return {
+      r: parseInt(c.substring(0, 2), 16),
+      g: parseInt(c.substring(2, 4), 16),
+      b: parseInt(c.substring(4, 6), 16)
+    };
+  }
+
+  function relativeLuminance(hex) {
+    const rgb = hexToRgb(hex);
+    if (!rgb) return NaN;
+    const channels = [rgb.r, rgb.g, rgb.b].map(value => {
+      const channel = value / 255;
+      return channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  }
+
+  function contrastRatio(backgroundHex, foregroundHex) {
+    const background = relativeLuminance(backgroundHex);
+    const foreground = relativeLuminance(foregroundHex);
+    if (!Number.isFinite(background) || !Number.isFinite(foreground)) return NaN;
+    const lighter = Math.max(background, foreground);
+    const darker = Math.min(background, foreground);
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  function hasAccessibleAccentContrast(hex) {
+    if (typeof hex !== 'string' || !HEX_COLOR_PATTERN.test(hex)) return false;
+    return contrastRatio(hex, '#FFFFFF') >= MIN_ACCENT_CONTRAST;
+  }
+
+  function validateLabelName(rawName, kind, emptyMessage) {
+    if (typeof rawName !== 'string') {
+      return { ok: false, code: 'VALIDATION', error: emptyMessage || `Please enter a ${kind} name.` };
+    }
+    const name = rawName.trim();
+    if (!name) {
+      return { ok: false, code: 'VALIDATION', error: emptyMessage || `Please enter a ${kind} name.` };
+    }
+    if (name.length > 100) {
+      const label = kind.charAt(0).toUpperCase() + kind.slice(1);
+      return { ok: false, code: 'VALIDATION', error: `${label} names must be 100 characters or fewer.` };
+    }
+    return { ok: true, value: name };
+  }
 
   function deepClone(val) {
     if (val === undefined || val === null) return val;
@@ -88,7 +175,7 @@ const Store = (function () {
 
   function validateStoredValue(key, value, allowLegacyCategories = false) {
     if (key === STORAGE_KEYS.categories) {
-      return Array.isArray(value) && value.length <= MAX_LABELS && value.every(v => typeof v === 'string' && v.trim() && v.length <= 100 && (allowLegacyCategories || (v !== RESERVED_CATEGORY && v !== LEGACY_RESERVED_CATEGORY)));
+      return Array.isArray(value) && value.length <= MAX_LABELS && value.every(v => typeof v === 'string' && v.trim() && v.length <= 100 && (allowLegacyCategories || !isReservedCategoryName(v)));
     }
     if (key === STORAGE_KEYS.merchants) {
       return Array.isArray(value) && value.length <= MAX_LABELS && value.every(v => typeof v === 'string' && v.trim() && v.length <= 100);
@@ -99,7 +186,8 @@ const Store = (function () {
       return new Set(ids).size === ids.length;
     }
     if (key === STORAGE_KEYS.showMerchants) return typeof value === 'boolean';
-    if (key === STORAGE_KEYS.accentColor) return typeof value === 'string' && /^#[0-9A-Fa-f]{6}$/.test(value);
+    // Keep shape-only validation at startup so legacy stored accents (e.g. #0B81FE) never trigger Data Recovery.
+    if (key === STORAGE_KEYS.accentColor) return typeof value === 'string' && HEX_COLOR_PATTERN.test(value);
     return false;
   }
 
@@ -113,8 +201,13 @@ const Store = (function () {
   }
 
   function readJSON(key, fallback) {
-    if (readBatchSnapshot && Object.prototype.hasOwnProperty.call(readBatchSnapshot, key)) {
-      return readBatchSnapshot[key];
+    if (readBatchSnapshot) {
+      if (Object.prototype.hasOwnProperty.call(readBatchSnapshot, key)) {
+        return readBatchSnapshot[key];
+      }
+      const value = readJSONDirect(key, fallback);
+      if (!recoveryState && readBatchSnapshot) readBatchSnapshot[key] = value;
+      return value;
     }
     return readJSONDirect(key, fallback);
   }
@@ -145,17 +238,14 @@ const Store = (function () {
     return deepClone(parsed);
   }
 
-  // Read batches let a render/export operation reuse one consistent snapshot
-  // instead of re-reading and deep-cloning every stored key on each accessor.
+  // Read batches lazily populate one consistent snapshot per accessed key
+  // so static screens never deep-clone unused keys.
   let readBatchDepth = 0;
   let readBatchSnapshot = null;
 
   function beginReadBatch() {
     if (readBatchDepth === 0) {
       readBatchSnapshot = Object.create(null);
-      for (const key of Object.keys(DEFAULT_VALUES)) {
-        readBatchSnapshot[key] = readJSONDirect(key, DEFAULT_VALUES[key]);
-      }
     }
     readBatchDepth++;
   }
@@ -183,46 +273,68 @@ const Store = (function () {
     const result = safeSetItem(key, serialized);
     if (!result.ok) return result;
     cache[key] = clonedValue;
+    if (readBatchSnapshot) delete readBatchSnapshot[key];
     return { ok: true };
   }
 
   function commitTransaction(updates) {
     if (recoveryState) return { ok: false, code: 'RECOVERY_REQUIRED', error: 'Resolve the storage recovery state before changing stored data.' };
-    const snapshots = {};
+    // Phase 1: prepare (clone, validate, serialize) every update before touching storage.
+    const prepared = [];
     for (const update of updates) {
-      const current = safeGetItem(update.key);
-      if (!current.ok) return current;
-      snapshots[update.key] = current.value;
-    }
-    const written = [];
-    for (const update of updates) {
+      let clonedValue;
       let serialized;
       try {
-        if (!validateStoredValue(update.key, update.value)) throw new TypeError('Invalid data');
-        serialized = JSON.stringify(deepClone(update.value));
+        clonedValue = deepClone(update.value);
+      } catch (error) {
+        return { ok: false, code: 'SERIALIZATION_ERROR', error: `Unable to save ${update.key}.` };
+      }
+      if (!validateStoredValue(update.key, clonedValue)) {
+        return { ok: false, code: 'INVALID_DATA', error: `Invalid data structure for ${update.key}.` };
+      }
+      try {
+        serialized = JSON.stringify(clonedValue);
         if (typeof serialized !== 'string') throw new TypeError('Serialization failed');
       } catch (error) {
-        return { ok: false, code: 'SERIALIZATION_ERROR', error: `Unable to prepare ${update.key} for restore.` };
+        return { ok: false, code: 'SERIALIZATION_ERROR', error: `Unable to save ${update.key}.` };
       }
-      const result = safeSetItem(update.key, serialized);
+      prepared.push({ key: update.key, value: clonedValue, serialized });
+    }
+    // Phase 2: snapshot current raw storage values.
+    const snapshots = {};
+    for (const item of prepared) {
+      const current = safeGetItem(item.key);
+      if (!current.ok) return current;
+      snapshots[item.key] = current.value;
+    }
+    // Phase 3: write prepared strings with rollback on failure.
+    const written = [];
+    for (const item of prepared) {
+      const result = safeSetItem(item.key, item.serialized);
       if (!result.ok) {
         let rollbackFailed = false;
         const rollbackErrors = [];
-        for (const key of written.concat(update.key).reverse()) {
+        for (const key of written.concat(item.key).reverse()) {
           const original = snapshots[key];
           const rollback = original === null ? safeRemoveItem(key) : safeSetItem(key, original);
           if (!rollback.ok) { rollbackFailed = true; rollbackErrors.push({ key, error: rollback.error }); }
         }
-        Object.keys(snapshots).forEach(key => delete cache[key]);
+        Object.keys(snapshots).forEach(key => {
+          delete cache[key];
+          if (readBatchSnapshot) delete readBatchSnapshot[key];
+        });
         if (rollbackFailed) {
           setRecovery('ROLLBACK_FAILED', 'Restore failed and one or more original storage values could not be restored. Do not continue using the app until the data has been recovered.', Object.keys(snapshots), snapshots);
           return { ok: false, code: 'ROLLBACK_FAILED', error: 'Restore failed, and rollback was incomplete. Stop using the app and preserve the exported backup and recovery data.', rollbackErrors };
         }
         return result;
       }
-      written.push(update.key);
+      written.push(item.key);
     }
-    updates.forEach(update => { cache[update.key] = deepClone(update.value); });
+    prepared.forEach(item => {
+      cache[item.key] = item.value;
+      if (readBatchSnapshot) delete readBatchSnapshot[item.key];
+    });
     return { ok: true };
   }
 
@@ -277,11 +389,11 @@ const Store = (function () {
 
   function migrateLegacyRemovedCategory() {
     const categories = readJSON(STORAGE_KEYS.categories, DEFAULT_CATEGORIES.slice());
-    const cleanCategories = categories.filter(category => category !== LEGACY_RESERVED_CATEGORY && category !== RESERVED_CATEGORY);
+    const cleanCategories = categories.filter(category => !isReservedCategoryName(category));
     const expenses = getExpenses();
     let expensesChanged = false;
     expenses.forEach(expense => {
-      if (expense.category === LEGACY_RESERVED_CATEGORY) {
+      if (isReservedCategoryName(expense.category) && expense.category !== RESERVED_CATEGORY) {
         expense.category = RESERVED_CATEGORY;
         expensesChanged = true;
       }
@@ -312,8 +424,10 @@ const Store = (function () {
   function isValidCalendarDate(dateStr) {
     if (typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
     const [y, m, d] = dateStr.split('-').map(Number);
-    const date = new Date(y, m - 1, d);
-    return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+    if (m < 1 || m > 12 || d < 1) return false;
+    const isLeap = (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+    const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return d <= daysInMonth[m - 1];
   }
 
   function todayISO() {
@@ -372,27 +486,46 @@ const Store = (function () {
   }
 
   function addCategory(rawName) {
-    const name = (typeof rawName === 'string' ? rawName : '').trim();
-    if (!name) return { ok: false, error: 'Please enter a category name.' };
-    if (name.length > 100) return { ok: false, error: 'Category names must be 100 characters or fewer.' };
-    if (categoryExists(name)) return { ok: false, error: `Category "${name}" is reserved or already exists.` };
+    const validated = validateLabelName(rawName, 'category', 'Please enter a category name.');
+    if (!validated.ok) return validated;
+    const name = validated.value;
+    if (isReservedCategoryName(name)) {
+      return { ok: false, code: 'RESERVED_CATEGORY', error: `Category "${name}" is reserved or already exists.` };
+    }
+    if (categoryExists(name)) {
+      return { ok: false, code: 'CONFLICT', error: `Category "${name}" is reserved or already exists.` };
+    }
     const categories = readJSON(STORAGE_KEYS.categories, DEFAULT_CATEGORIES.slice());
+    if (categories.length >= MAX_LABELS) {
+      return { ok: false, code: 'LIMIT', error: `Maximum of ${MAX_LABELS} categories reached.` };
+    }
     categories.push(name);
     return writeJSON(STORAGE_KEYS.categories, categories);
   }
 
   function renameCategory(oldName, rawNewName) {
-    const newName = (rawNewName || '').trim();
-    if (!newName) return { ok: false, error: 'Please enter a new name.' };
-    if (newName === oldName) return { ok: false, error: 'New name must be different from current name.' };
+    const validated = validateLabelName(rawNewName, 'category', 'Please enter a new name.');
+    if (!validated.ok) return validated;
+    const newName = validated.value;
+    if (newName === oldName) {
+      return { ok: false, code: 'VALIDATION', error: 'New name must be different from current name.' };
+    }
     const oldCategories = readJSON(STORAGE_KEYS.categories, DEFAULT_CATEGORIES.slice());
     const otherCategories = oldCategories.filter(category => category !== oldName);
+    if (isReservedCategoryName(newName)) {
+      return { ok: false, code: 'RESERVED_CATEGORY', error: `Category "${newName}" is reserved. Please choose a different name.` };
+    }
     if (categoryExists(newName, otherCategories)) {
-      return { ok: false, error: `Category "${newName}" already exists. Please choose a different name.` };
+      return { ok: false, code: 'CONFLICT', error: `Category "${newName}" already exists. Please choose a different name.` };
     }
     const expensesBefore = getExpenses();
     if (oldName === RESERVED_CATEGORY) {
-      if (!expensesBefore.some(expense => expense.category === RESERVED_CATEGORY)) return { ok: false, error: 'Category not found.' };
+      if (!expensesBefore.some(expense => expense.category === RESERVED_CATEGORY)) {
+        return { ok: false, code: 'NOT_FOUND', error: 'Category not found.' };
+      }
+      if (oldCategories.length >= MAX_LABELS) {
+        return { ok: false, code: 'LIMIT', error: `Maximum of ${MAX_LABELS} categories reached.` };
+      }
       const categories = oldCategories.concat(newName);
       const expenses = expensesBefore.map(expense => expense.category === RESERVED_CATEGORY ? { ...expense, category: newName } : expense);
       return commitTransaction([
@@ -401,7 +534,7 @@ const Store = (function () {
       ]);
     }
     const idx = oldCategories.findIndex(category => category === oldName);
-    if (idx === -1) return { ok: false, error: 'Category not found.' };
+    if (idx === -1) return { ok: false, code: 'NOT_FOUND', error: 'Category not found.' };
     const categories = oldCategories.slice();
     categories[idx] = newName;
     const expenses = expensesBefore.map(expense => expense.category === oldName ? { ...expense, category: newName } : expense);
@@ -412,9 +545,9 @@ const Store = (function () {
   }
 
   function deleteCategory(name) {
-    if (name === RESERVED_CATEGORY) return { ok: false, error: 'Cannot delete reserved category.' };
+    if (name === RESERVED_CATEGORY) return { ok: false, code: 'RESERVED_CATEGORY', error: 'Cannot delete reserved category.' };
     const oldCategories = readJSON(STORAGE_KEYS.categories, DEFAULT_CATEGORIES.slice());
-    if (!oldCategories.includes(name)) return { ok: false, error: 'Category not found.' };
+    if (!oldCategories.includes(name)) return { ok: false, code: 'NOT_FOUND', error: 'Category not found.' };
     const categories = oldCategories.filter(category => category !== name);
     const expenses = getExpenses().map(expense => expense.category === name ? { ...expense, category: RESERVED_CATEGORY } : expense);
     return commitTransaction([
@@ -435,17 +568,28 @@ const Store = (function () {
   }
 
   function merchantExists(name, merchants) {
+    if (typeof name !== 'string') return false;
     const list = merchants || getMerchants();
     const target = name.trim().toLowerCase();
     return list.some(m => m.toLowerCase() === target);
   }
 
   function rememberMerchant(rawName) {
-    const name = (rawName || '').trim();
+    if (rawName === undefined || rawName === null) return { ok: true };
+    if (typeof rawName !== 'string') {
+      return { ok: false, code: 'VALIDATION', error: 'Merchant names must be text up to 100 characters.' };
+    }
+    const name = rawName.trim();
     if (!name) return { ok: true };
+    if (name.length > 100) {
+      return { ok: false, code: 'VALIDATION', error: 'Merchant names must be 100 characters or fewer.' };
+    }
     const merchants = readJSON(STORAGE_KEYS.merchants, DEFAULT_MERCHANTS.slice());
     const exists = merchants.some(m => m.toLowerCase() === name.toLowerCase());
     if (!exists) {
+      if (merchants.length >= MAX_LABELS) {
+        return { ok: false, code: 'LIMIT', error: `Maximum of ${MAX_LABELS} merchants reached.` };
+      }
       merchants.push(name);
       return writeJSON(STORAGE_KEYS.merchants, merchants);
     }
@@ -453,28 +597,34 @@ const Store = (function () {
   }
 
   function addMerchant(rawName) {
-    const name = (rawName || '').trim();
-    if (!name) return { ok: false, error: 'Please enter a merchant name.' };
-    if (name.length > 100) return { ok: false, error: 'Merchant names must be 100 characters or fewer.' };
-    if (merchantExists(name)) return { ok: false, error: `Merchant "${name}" already exists.` };
+    const validated = validateLabelName(rawName, 'merchant', 'Please enter a merchant name.');
+    if (!validated.ok) return validated;
+    const name = validated.value;
+    if (merchantExists(name)) {
+      return { ok: false, code: 'CONFLICT', error: `Merchant "${name}" already exists.` };
+    }
     const merchants = getMerchants();
+    if (merchants.length >= MAX_LABELS) {
+      return { ok: false, code: 'LIMIT', error: `Maximum of ${MAX_LABELS} merchants reached.` };
+    }
     merchants.push(name);
     return writeJSON(STORAGE_KEYS.merchants, merchants);
   }
 
   function renameMerchant(oldName, rawNewName) {
-    const newName = (rawNewName || '').trim();
-    if (!newName) return { ok: false, error: 'Please enter a new name.' };
-    if (newName.toLowerCase() === oldName.toLowerCase() && newName === oldName) {
-      return { ok: false, error: 'New name must be different from current name.' };
+    const validated = validateLabelName(rawNewName, 'merchant', 'Please enter a new name.');
+    if (!validated.ok) return validated;
+    const newName = validated.value;
+    if (newName === oldName) {
+      return { ok: false, code: 'VALIDATION', error: 'New name must be different from current name.' };
     }
     const oldMerchants = getMerchants();
     const otherMerchants = oldMerchants.filter(merchant => merchant !== oldName);
     if (merchantExists(newName, otherMerchants)) {
-      return { ok: false, error: `Merchant "${newName}" already exists. Please choose a different name.` };
+      return { ok: false, code: 'CONFLICT', error: `Merchant "${newName}" already exists. Please choose a different name.` };
     }
     const idx = oldMerchants.findIndex(merchant => merchant === oldName);
-    if (idx === -1) return { ok: false, error: 'Merchant not found.' };
+    if (idx === -1) return { ok: false, code: 'NOT_FOUND', error: 'Merchant not found.' };
     const merchants = oldMerchants.slice();
     merchants[idx] = newName;
     const expenses = getExpenses().map(expense => expense.merchant === oldName ? { ...expense, merchant: newName } : expense);
@@ -486,7 +636,7 @@ const Store = (function () {
 
   function deleteMerchant(name) {
     const oldMerchants = getMerchants();
-    if (!oldMerchants.includes(name)) return { ok: false, error: 'Merchant not found.' };
+    if (!oldMerchants.includes(name)) return { ok: false, code: 'NOT_FOUND', error: 'Merchant not found.' };
     const merchants = oldMerchants.filter(merchant => merchant !== name);
     const expenses = getExpenses().map(expense => expense.merchant === name ? { ...expense, merchant: '' } : expense);
     return commitTransaction([
@@ -504,15 +654,15 @@ const Store = (function () {
   function validateAmount(rawAmount) {
     const input = String(rawAmount ?? '').trim();
     if (!/^\d+(?:\.\d{1,2})?$/.test(input)) {
-      return { ok: false, error: 'Amount must be a positive THB value with no more than 2 decimal places.' };
+      return { ok: false, code: 'VALIDATION', error: 'Amount must be a positive THB value with no more than 2 decimal places.' };
     }
     const amount = Number(input);
     if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) {
-      return { ok: false, error: 'Amount is outside the supported THB range.' };
+      return { ok: false, code: 'VALIDATION', error: 'Amount is outside the supported THB range.' };
     }
     const satang = Math.round(amount * 100);
     if (!Number.isSafeInteger(satang) || satang < 1) {
-      return { ok: false, error: 'Amount must be at least 0.01 THB.' };
+      return { ok: false, code: 'VALIDATION', error: 'Amount must be at least 0.01 THB.' };
     }
     return { ok: true, value: satang / 100 };
   }
@@ -520,14 +670,17 @@ const Store = (function () {
   function addExpense({ date, amount, category, merchant, note }) {
     const amt = validateAmount(amount);
     if (!amt.ok) return amt;
-    if (!date || !isValidCalendarDate(date)) return { ok: false, error: 'Please select a valid date.' };
-    if (date > todayISO()) return { ok: false, error: 'Date cannot be in the future.' };
+    if (!date || !isValidCalendarDate(date)) return { ok: false, code: 'VALIDATION', error: 'Please select a valid date.' };
+    if (date > todayISO()) return { ok: false, code: 'VALIDATION', error: 'Date cannot be in the future.' };
     if (typeof category !== 'string' || !category.trim() || category.length > 100 || !getSelectableCategories().includes(category)) {
-      return { ok: false, error: 'Please select an active category.' };
+      return { ok: false, code: 'VALIDATION', error: 'Please select an active category.' };
     }
-    if (merchant !== undefined && merchant !== null && (typeof merchant !== 'string' || merchant.length > 100)) return { ok: false, error: 'Merchant must be text up to 100 characters.' };
-    if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > MAX_TEXT_LENGTH)) return { ok: false, error: 'Note must be text up to 500 characters.' };
+    if (merchant !== undefined && merchant !== null && (typeof merchant !== 'string' || merchant.length > 100)) return { ok: false, code: 'VALIDATION', error: 'Merchant must be text up to 100 characters.' };
+    if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > MAX_TEXT_LENGTH)) return { ok: false, code: 'VALIDATION', error: 'Note must be text up to 500 characters.' };
     const expenses = getExpenses();
+    if (expenses.length >= MAX_EXPENSES) {
+      return { ok: false, code: 'LIMIT', error: `Maximum of ${MAX_EXPENSES} expenses reached.` };
+    }
     const merchantName = (merchant || '').trim();
     const record = {
       id: makeId(),
@@ -552,16 +705,16 @@ const Store = (function () {
   function updateExpense(id, { date, amount, category, merchant, note }) {
     const amt = validateAmount(amount);
     if (!amt.ok) return amt;
-    if (!date || !isValidCalendarDate(date)) return { ok: false, error: 'Please select a valid date.' };
-    if (date > tomorrowISO()) return { ok: false, error: 'Date cannot be in the future.' };
+    if (!date || !isValidCalendarDate(date)) return { ok: false, code: 'VALIDATION', error: 'Please select a valid date.' };
+    if (date > tomorrowISO()) return { ok: false, code: 'VALIDATION', error: 'Date cannot be in the future.' };
     if (typeof category !== 'string' || !category.trim() || category.length > 100 || !getSelectableCategories().includes(category)) {
-      return { ok: false, error: 'Please select an active category.' };
+      return { ok: false, code: 'VALIDATION', error: 'Please select an active category.' };
     }
-    if (merchant !== undefined && merchant !== null && (typeof merchant !== 'string' || merchant.length > 100)) return { ok: false, error: 'Merchant must be text up to 100 characters.' };
-    if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > MAX_TEXT_LENGTH)) return { ok: false, error: 'Note must be text up to 500 characters.' };
+    if (merchant !== undefined && merchant !== null && (typeof merchant !== 'string' || merchant.length > 100)) return { ok: false, code: 'VALIDATION', error: 'Merchant must be text up to 100 characters.' };
+    if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > MAX_TEXT_LENGTH)) return { ok: false, code: 'VALIDATION', error: 'Note must be text up to 500 characters.' };
     const expenses = getExpenses();
     const idx = expenses.findIndex(e => e.id === id);
-    if (idx === -1) return { ok: false, error: 'Expense record not found.' };
+    if (idx === -1) return { ok: false, code: 'NOT_FOUND', error: 'Expense record not found.' };
     const merchantName = (merchant || '').trim();
     expenses[idx] = {
       ...expenses[idx],
@@ -583,8 +736,13 @@ const Store = (function () {
   }
 
   function deleteExpense(id) {
-    const expenses = getExpenses().filter(e => e.id !== id);
-    return writeJSON(STORAGE_KEYS.expenses, expenses);
+    if (recoveryState) return { ok: false, code: 'RECOVERY_REQUIRED', error: 'Resolve the storage recovery state before saving data.' };
+    const current = getExpenses();
+    const expenses = current.filter(e => e.id !== id);
+    if (expenses.length === current.length) return { ok: true, deleted: false };
+    const res = writeJSON(STORAGE_KEYS.expenses, expenses);
+    if (!res.ok) return res;
+    return { ok: true, deleted: true };
   }
 
   function compareExpenseSort(a, b) {
@@ -626,10 +784,11 @@ const Store = (function () {
       .sort(compareExpenseSort);
   }
 
-  function searchExpenses(startMonth, endMonth, query) {
+  function searchExpenses(startMonth, endMonth, query, sourceExpenses) {
     const q = (query || '').trim().toLowerCase();
     if (!q) return [];
-    return getExpenses()
+    const list = Array.isArray(sourceExpenses) ? sourceExpenses : getExpenses();
+    return list
       .filter(e => {
         const month = (e.date || '').slice(0, 7);
         if (startMonth && month < startMonth) return false;
@@ -646,31 +805,36 @@ const Store = (function () {
   // ---------- Summaries ----------
 
   function summarizeByCategory(expenseList) {
-    const totals = {};
+    const totals = new Map();
     expenseList.forEach(e => {
       const cat = e.category || RESERVED_CATEGORY;
-      totals[cat] = (totals[cat] || 0) + (e.amount || 0);
+      totals.set(cat, (totals.get(cat) || 0) + (e.amount || 0));
     });
-    return Object.keys(totals)
-      .sort((a, b) => totals[b] - totals[a])
-      .map(cat => ({ category: cat, total: Math.round(totals[cat] * 100) / 100 }));
+    return Array.from(totals.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([category, total]) => ({ category, total: Math.round(total * 100) / 100 }));
   }
 
   function summarizeByCategoryAndMerchant(expenseList) {
     const catRows = summarizeByCategory(expenseList);
-    const merchantTotalsByCat = {};
+    const merchantTotalsByCat = new Map();
     expenseList.forEach(e => {
       const cat = e.category || RESERVED_CATEGORY;
       const merchantKey = (e.merchant || '').trim() || NO_MERCHANT_LABEL;
-      if (!merchantTotalsByCat[cat]) merchantTotalsByCat[cat] = {};
-      merchantTotalsByCat[cat][merchantKey] =
-        (merchantTotalsByCat[cat][merchantKey] || 0) + (e.amount || 0);
+      let merchantMap = merchantTotalsByCat.get(cat);
+      if (!merchantMap) {
+        merchantMap = new Map();
+        merchantTotalsByCat.set(cat, merchantMap);
+      }
+      merchantMap.set(merchantKey, (merchantMap.get(merchantKey) || 0) + (e.amount || 0));
     });
     return catRows.map(catRow => {
-      const merchantTotals = merchantTotalsByCat[catRow.category] || {};
-      const merchants = Object.keys(merchantTotals)
-        .sort((a, b) => merchantTotals[b] - merchantTotals[a])
-        .map(m => ({ merchant: m, total: Math.round(merchantTotals[m] * 100) / 100 }));
+      const merchantTotals = merchantTotalsByCat.get(catRow.category);
+      const merchants = merchantTotals
+        ? Array.from(merchantTotals.entries())
+            .sort((a, b) => b[1] - a[1])
+            .map(([merchant, total]) => ({ merchant, total: Math.round(total * 100) / 100 }))
+        : [];
       return { category: catRow.category, total: catRow.total, merchants };
     });
   }
@@ -743,8 +907,8 @@ const Store = (function () {
   }
 
   function importBackup(jsonString) {
-    if (typeof jsonString !== 'string' || jsonString.length > MAX_BACKUP_CHARS) {
-      return { ok: false, code: 'BACKUP_TOO_LARGE', error: 'Backup file is too large to restore (maximum 6 MB of JSON).' };
+    if (typeof jsonString !== 'string' || utf8ByteLength(jsonString) > MAX_BACKUP_BYTES) {
+      return { ok: false, code: 'BACKUP_TOO_LARGE', error: 'Backup file is too large to restore (maximum 5 MB).' };
     }
     let data;
     try { data = JSON.parse(jsonString); }
@@ -759,24 +923,37 @@ const Store = (function () {
     if (data.expenses.length > MAX_EXPENSES || data.categories.length > MAX_LABELS || (data.merchants !== undefined && (!Array.isArray(data.merchants) || data.merchants.length > MAX_LABELS))) {
       return { ok: false, code: 'BACKUP_LIMIT', error: 'Backup exceeds the supported number of expenses, categories, or merchants.' };
     }
-    if (data.accentColor !== undefined && (typeof data.accentColor !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(data.accentColor))) {
-      return { ok: false, code: 'INVALID_BACKUP', error: 'Backup contains an invalid accent color.' };
+    if (data.accentColor !== undefined) {
+      if (typeof data.accentColor !== 'string' || !HEX_COLOR_PATTERN.test(data.accentColor)) {
+        return { ok: false, code: 'INVALID_BACKUP', error: 'Backup contains an invalid accent color.' };
+      }
+      if (data.version >= 3 && !hasAccessibleAccentContrast(data.accentColor)) {
+        return { ok: false, code: 'INVALID_BACKUP', error: 'Backup accent color is below the 4.5:1 white-text contrast minimum.' };
+      }
     }
 
     const cleanCategories = [];
-    const categorySet = new Set();
+    const categoryMap = new Map();
     for (const rawCategory of data.categories) {
       if (typeof rawCategory !== 'string' || !rawCategory.trim() || rawCategory.length > 100) {
         return { ok: false, code: 'INVALID_CATEGORY', error: 'Backup contains an invalid category name.' };
       }
       const name = rawCategory.trim();
-      if (name === RESERVED_CATEGORY || name === LEGACY_RESERVED_CATEGORY) {
+      if (isReservedCategoryName(name)) {
         if (data.version >= 3) return { ok: false, code: 'RESERVED_CATEGORY', error: 'The [Removed] category is reserved and must not be stored in the category list.' };
         continue;
       }
       const key = name.toLowerCase();
-      if (!categorySet.has(key)) { categorySet.add(key); cleanCategories.push(name); }
+      if (!categoryMap.has(key)) { categoryMap.set(key, name); cleanCategories.push(name); }
     }
+
+    const allowedRemovedIds = new Set();
+    if (Array.isArray(data.removedExpenseIds)) {
+      for (const rawId of data.removedExpenseIds) {
+        if (typeof rawId === 'string' && rawId.trim()) allowedRemovedIds.add(rawId);
+      }
+    }
+    const usedRemovedIds = new Set();
 
     const seenIds = new Set();
     const expenses = [];
@@ -795,20 +972,24 @@ const Store = (function () {
         return { ok: false, code: 'INVALID_EXPENSE', error: 'Backup contains an invalid expense (check id, date, amount, category, merchant, note, and timestamps).' };
       }
       let category = source.category.trim();
-      if (category === LEGACY_RESERVED_CATEGORY) category = RESERVED_CATEGORY;
-      if (category !== RESERVED_CATEGORY) {
-        const canonicalCategory = cleanCategories.find(candidate => candidate.toLowerCase() === category.toLowerCase());
+      if (isReservedCategoryName(category)) {
+        category = RESERVED_CATEGORY;
+      } else {
+        const canonicalCategory = categoryMap.get(category.toLowerCase());
         if (canonicalCategory) category = canonicalCategory;
       }
       if (category === RESERVED_CATEGORY) {
-        const allowedRemovedIds = Array.isArray(data.removedExpenseIds) ? data.removedExpenseIds : [];
-        if (data.version >= 3 && (data.removedCategoryPolicy !== 'virtual-orphan-v1' || !source.id || !allowedRemovedIds.includes(source.id))) {
-          return { ok: false, code: 'RESERVED_CATEGORY', error: 'Backup v3 can only restore [Removed] expenses whose IDs are listed in its exported virtual-orphan metadata.' };
+        if (data.version >= 3 && (data.removedCategoryPolicy !== 'virtual-orphan-v1' || !source.id || !allowedRemovedIds.has(source.id) || usedRemovedIds.has(source.id))) {
+          return { ok: false, code: 'RESERVED_CATEGORY', error: 'Backup v3 can only restore [Removed] expenses whose unique IDs are listed in its exported virtual-orphan metadata.' };
         }
-      } else if (!categorySet.has(category.toLowerCase())) {
+        if (data.version >= 3) usedRemovedIds.add(source.id);
+      } else if (!categoryMap.has(category.toLowerCase())) {
         if (data.version >= 3) return { ok: false, code: 'UNKNOWN_CATEGORY', error: `Expense category "${category}" is not present in the backup category list.` };
+        if (cleanCategories.length >= MAX_LABELS) {
+          return { ok: false, code: 'BACKUP_LIMIT', error: `Backup exceeds the maximum of ${MAX_LABELS} categories after migrating orphan expense categories.` };
+        }
         // Legacy backups could contain orphaned category names. Keep the name as an active category rather than losing it.
-        categorySet.add(category.toLowerCase());
+        categoryMap.set(category.toLowerCase(), category);
         cleanCategories.push(category);
       }
       let id = typeof source.id === 'string' && source.id.trim() ? source.id : makeId();
@@ -838,6 +1019,9 @@ const Store = (function () {
       const key = name.toLowerCase();
       if (!seenMerchants.has(key)) { seenMerchants.add(key); restoredMerchants.push(name); }
     }
+    if (restoredMerchants.length > MAX_LABELS) {
+      return { ok: false, code: 'BACKUP_LIMIT', error: `Backup exceeds the maximum of ${MAX_LABELS} merchants.` };
+    }
 
     const updates = [
       { key: STORAGE_KEYS.categories, value: cleanCategories },
@@ -857,13 +1041,19 @@ const Store = (function () {
   }
 
   function getAccentColor() {
-    return readJSON(STORAGE_KEYS.accentColor, '#0866CB');
+    return readJSON(STORAGE_KEYS.accentColor, DEFAULT_ACCENT_COLOR);
   }
 
   function setAccentColor(hex) {
-    const cleanHex = (hex || '').trim();
-    if (!/^#[0-9A-Fa-f]{6}$/.test(cleanHex)) {
-      return { ok: false, error: 'Invalid color code (must be in format #RRGGBB).' };
+    if (typeof hex !== 'string') {
+      return { ok: false, code: 'VALIDATION', error: 'Invalid color code (must be in format #RRGGBB).' };
+    }
+    const cleanHex = hex.trim();
+    if (!HEX_COLOR_PATTERN.test(cleanHex)) {
+      return { ok: false, code: 'VALIDATION', error: 'Invalid color code (must be in format #RRGGBB).' };
+    }
+    if (!hasAccessibleAccentContrast(cleanHex)) {
+      return { ok: false, code: 'VALIDATION', error: 'Choose a darker accent color. White text on this color is below the 4.5:1 accessibility contrast minimum.' };
     }
     return writeJSON(STORAGE_KEYS.accentColor, cleanHex);
   }
@@ -956,14 +1146,14 @@ const Store = (function () {
 
   return {
     init,
-    todayISO, currentMonthISO,
+    todayISO, tomorrowISO, currentMonthISO,
     getCategories, addCategory, renameCategory, deleteCategory, getSelectableCategories, categoryExists,
     getMerchants, rememberMerchant, merchantExists, addMerchant, renameMerchant, deleteMerchant,
     getExpenses, addExpense, updateExpense, deleteExpense, getExpensesForDate, getExpensesForMonth, getExpensesInRange, getExpensesInRangeFiltered, searchExpenses,
     summarizeByCategory, summarizeByCategoryAndMerchant, grandTotal, summaryToCSV, expensesToCSV,
-    exportBackup, importBackup, getShowMerchants, setShowMerchants, getAccentColor, setAccentColor,
+    exportBackup, importBackup, getShowMerchants, setShowMerchants, getAccentColor, setAccentColor, hasAccessibleAccentContrast,
     getRecoveryState, exportRecoveryData, restoreRecoverySnapshot, resetRecoveryData,
     beginReadBatch, endReadBatch,
-    RESERVED_CATEGORY, NO_MERCHANT_LABEL
+    RESERVED_CATEGORY, NO_MERCHANT_LABEL, MAX_BACKUP_BYTES, DEFAULT_ACCENT_COLOR
   };
 })();
