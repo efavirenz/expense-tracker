@@ -610,25 +610,27 @@ console.log('--- Running Store Tests ---');
   assert(byCatMerch.length === 3 && byCatMerch.every(r => Number.isFinite(r.total) && r.merchants.every(m => Number.isFinite(m.total))), 'F-02: summarizeByCategoryAndMerchant returns finite totals for prototype-key names');
 }
 
-// F-03: Contrast enforced on write (setAccentColor, v3 import), tolerated at startup and v2 import.
+// F-03: Any valid #RRGGBB accent color is accepted freely (no 4.5:1 contrast restriction).
 {
   const { Store } = createEnvironment({
     expenseApp_accentColor_v1: JSON.stringify('#0B81FE')
   });
-  assert(Store.init().ok && Store.getRecoveryState() === null, 'F-03: legacy stored #0B81FE initializes without triggering Data Recovery');
-  assert(!Store.hasAccessibleAccentContrast('#0B81FE'), 'F-03: #0B81FE is correctly detected below 4.5:1');
-  assert(Store.hasAccessibleAccentContrast('#0866CB'), 'F-03: default #0866CB passes 4.5:1');
+  assert(Store.init().ok && Store.getRecoveryState() === null, 'F-03: stored #0B81FE initializes without triggering Data Recovery');
+  assert(Store.hasAccessibleAccentContrast === undefined, 'F-03: hasAccessibleAccentContrast is no longer exported');
+  assert(Store.getAccentColor() === '#0B81FE', 'F-03: stored #0B81FE is preserved as-is');
   const brightSave = Store.setAccentColor('#FFFF00');
-  assert(!brightSave.ok && brightSave.code === 'VALIDATION', 'F-03: setAccentColor rejects low-contrast #FFFF00 with VALIDATION code');
+  assert(brightSave.ok && Store.getAccentColor() === '#FFFF00', 'F-03: setAccentColor accepts #FFFF00 freely');
   const oldDefaultSave = Store.setAccentColor('#0B81FE');
-  assert(!oldDefaultSave.ok && oldDefaultSave.code === 'VALIDATION', 'F-03: setAccentColor rejects #0B81FE below 4.5:1');
-  const v3Low = {
+  assert(oldDefaultSave.ok && Store.getAccentColor() === '#0B81FE', 'F-03: setAccentColor accepts #0B81FE freely');
+  const v3Bright = {
     app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
     categories: ['Food'], merchants: [], expenses: [], accentColor: '#00FF00'
   };
-  const v3Res = Store.importBackup(JSON.stringify(v3Low));
-  assert(!v3Res.ok && v3Res.code === 'INVALID_BACKUP', 'F-03: v3 backup rejects low-contrast accent color');
-  const v2Low = { ...v3Low, version: 2, accentColor: '#0B81FE' };
+  assert(Store.importBackup(JSON.stringify(v3Bright)).ok && Store.getAccentColor() === '#00FF00', 'F-03: v3 backup accepts any valid #RRGGBB accent color');
+  const v3Invalid = { ...v3Bright, accentColor: 'not-a-color' };
+  const v3InvalidRes = Store.importBackup(JSON.stringify(v3Invalid));
+  assert(!v3InvalidRes.ok && v3InvalidRes.code === 'INVALID_BACKUP', 'F-03: v3 backup still rejects malformed accent color');
+  const v2Low = { ...v3Bright, version: 2, accentColor: '#0B81FE' };
   assert(Store.importBackup(JSON.stringify(v2Low)).ok, 'F-03: legacy v2 backup with #0B81FE still restores');
 }
 

@@ -25,7 +25,7 @@ Currency: THB. Target: mobile Safari (iPhone home screen install).
 expense_tracker/
 ├── index.html            # App shell, meta tags, script loader
 ├── manifest.json         # PWA manifest (standalone, icons, theme)
-├── service-worker.js     # Offline cache (key: expense-tracker-v27)
+├── service-worker.js     # Offline cache (key: expense-tracker-v28)
 ├── css/
 │   └── style.css         # Mobile-first styles, CSS variables, BEM-ish
 ├── js/
@@ -115,8 +115,8 @@ node test/test-sw.js
 
 ## Release and PWA Conventions
 
-- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v11.6`).
-- The Service Worker cache revision is independent (`expense-tracker-v27`).
+- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v11.7`).
+- The Service Worker cache revision is independent (`expense-tracker-v28`).
   Increment it whenever an app-shell asset or Service Worker caching behavior changes.
 - Cache cleanup and Force Update must remain scoped to the `expense-tracker-` cache
   namespace and this app's Service Worker registration; do not clear origin-wide caches
@@ -136,10 +136,9 @@ node test/test-sw.js
 - BEM-inspired naming: `.block__element--modifier`.
 - Safe area insets: `env(safe-area-inset-bottom)` for iPhone notch/home bar.
 - Accent color is user-configurable at runtime via `applyAccentColor()`.
-- The default accent is `#0866CB`. New accent saves and v3 backup imports must
-  keep white-on-accent text at or above the 4.5:1 WCAG AA contrast ratio. Legacy
-  stored accents below 4.5:1 (e.g. `#0B81FE`) still initialize cleanly using the
-  `#0866CB` fallback display with a non-blocking warning toast.
+- The default accent is `#0866CB`. Any valid `#RRGGBB` accent color is allowed
+  freely in Change color and backup imports (no 4.5:1 white-text contrast
+  restriction).
 - Keep interactive touch targets at least 48 × 48 CSS pixels where applicable;
   `.home-version` preserves its 24px visual height with an expanded 48 × 48px
   transparent hit area (`::after`). Summary Category and Merchant links are

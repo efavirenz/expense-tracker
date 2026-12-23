@@ -7,7 +7,7 @@
 Store.init();
 
 // APP_VERSION is the user-facing release label; CACHE_NAME has an independent cache revision.
-const APP_VERSION = 'v11.6';
+const APP_VERSION = 'v11.7';
 
 const appEl = document.getElementById('app');
 const titleEl = document.getElementById('pageTitle');
@@ -57,25 +57,13 @@ function hexToRgb(hex) {
   };
 }
 
-let legacyAccentNoticeShown = false;
-
-function applyAccentColor(hex, opts) {
-  opts = opts || {};
-  const isPreview = !!opts.preview;
+function applyAccentColor(hex) {
   const defaultColor = Store.DEFAULT_ACCENT_COLOR || '#0866CB';
   let color = hex || Store.getAccentColor() || defaultColor;
   let rgb = hexToRgb(color);
   if (!rgb) {
     color = defaultColor;
     rgb = hexToRgb(color);
-  }
-  if (!isPreview && !Store.hasAccessibleAccentContrast(color)) {
-    color = defaultColor;
-    rgb = hexToRgb(color);
-    if (!legacyAccentNoticeShown && !Store.getRecoveryState()) {
-      legacyAccentNoticeShown = true;
-      showToast('Your saved accent color has low contrast. Using the default blue until you pick a darker color in Change color.', false, TOAST_ERROR_MS);
-    }
   }
   const darkRgb = {
     r: Math.max(0, Math.floor(rgb.r * 0.8)),
@@ -126,6 +114,20 @@ function lastDayOfMonthISO(yyyyMm) {
   const isLeap = (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
   const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   return `${yyyyMm}-${String(daysInMonth[m - 1]).padStart(2, '0')}`;
+}
+
+function recentMonthsRange(monthCount) {
+  const count = Number.isInteger(monthCount) && monthCount >= 1 ? monthCount : 1;
+  const month = Store.currentMonthISO();
+  const [y, m] = month.split('-').map(Number);
+  const totalMonths = y * 12 + (m - 1) - (count - 1);
+  const startY = Math.floor(totalMonths / 12);
+  const startM = (totalMonths % 12) + 1;
+  const start = `${String(startY).padStart(4, '0')}-${String(startM).padStart(2, '0')}-01`;
+  const monthEnd = lastDayOfMonthISO(month);
+  const tomorrow = Store.tomorrowISO();
+  const end = tomorrow < monthEnd ? tomorrow : monthEnd;
+  return { start, end };
 }
 
 function formatDateDisplay(iso) {
@@ -1356,6 +1358,12 @@ const Screens = {
           <button class="menu-item" data-action="currentMonth" data-mode="display">
             <span>Display Current Month</span><span class="chev">&#8250;</span>
           </button>
+          <button class="menu-item" data-action="recentMonths" data-months="2" data-mode="display">
+            <span>Display Previous 2 Months</span><span class="chev">&#8250;</span>
+          </button>
+          <button class="menu-item" data-action="recentMonths" data-months="3" data-mode="display">
+            <span>Display Previous 3 Months</span><span class="chev">&#8250;</span>
+          </button>
           <button class="menu-item" data-action="nav" data-view="rangePicker" data-mode="display">
             <span>Display Period&hellip;</span><span class="chev">&#8250;</span>
           </button>
@@ -1505,21 +1513,19 @@ const Screens = {
 
   changeColor(p) {
     const currentColor = Store.getAccentColor();
-    const initialDisplayColor = Store.hasAccessibleAccentContrast(currentColor)
+    const pickerValue = /^#[0-9A-Fa-f]{6}$/.test(currentColor)
       ? currentColor
       : (Store.DEFAULT_ACCENT_COLOR || '#0866CB');
-    const initialLowContrast = !Store.hasAccessibleAccentContrast(currentColor);
     return {
       title: 'Change color',
       back: true,
       html: `
         <form class="form" id="changeColorForm" novalidate>
           ${renderFormErrorHtml()}
-          <div id="colorContrastWarn" class="form-warning" role="status" aria-live="polite" ${initialLowContrast ? '' : 'hidden'}>White text on this color is below the 4.5:1 accessibility contrast minimum. Choose a darker color to save.</div>
           <label class="field">
             <span class="field__label">Theme Accent Color</span>
             <div class="color-picker-row">
-              <input type="color" id="colorPicker" value="${escapeHtml(initialDisplayColor)}">
+              <input type="color" id="colorPicker" value="${escapeHtml(pickerValue)}">
               <input type="text" id="colorHex" value="${escapeHtml(currentColor)}" maxlength="7" placeholder="#0866CB" autocomplete="off" spellcheck="false">
             </div>
           </label>
@@ -1533,23 +1539,12 @@ const Screens = {
         const hexInput = document.getElementById('colorHex');
         const form = document.getElementById('changeColorForm');
         const cancelBtn = document.getElementById('colorCancelBtn');
-        const warnEl = document.getElementById('colorContrastWarn');
         const guard = createSubmitGuard(form);
-
-        const updateContrastWarning = (hex) => {
-          if (!warnEl) return;
-          if (/^#[0-9A-Fa-f]{6}$/.test(hex) && !Store.hasAccessibleAccentContrast(hex)) {
-            warnEl.hidden = false;
-          } else {
-            warnEl.hidden = true;
-          }
-        };
 
         picker.addEventListener('input', (e) => {
           const val = e.target.value;
           hexInput.value = val.toUpperCase();
-          applyAccentColor(val, { preview: true });
-          updateContrastWarning(val);
+          applyAccentColor(val);
         });
 
         hexInput.addEventListener('input', (e) => {
@@ -1557,10 +1552,7 @@ const Screens = {
           if (val && !val.startsWith('#')) val = '#' + val;
           if (/^#[0-9A-Fa-f]{6}$/.test(val)) {
             picker.value = val;
-            applyAccentColor(val, { preview: true });
-            updateContrastWarning(val);
-          } else {
-            updateContrastWarning('');
+            applyAccentColor(val);
           }
         });
 
@@ -1580,18 +1572,12 @@ const Screens = {
             showFormError('Enter a color in #RRGGBB format.');
             return;
           }
-          if (!Store.hasAccessibleAccentContrast(val)) {
-            guard.unlock();
-            showFormError('Choose a darker accent color. White text on this color is below the 4.5:1 accessibility contrast minimum.');
-            return;
-          }
           const res = Store.setAccentColor(val);
           if (!res.ok) {
             guard.unlock();
             showFormError(res.error);
             return;
           }
-          legacyAccentNoticeShown = false;
           applyAccentColor(val);
           showToast('Color saved.');
           goBack();
@@ -1693,13 +1679,8 @@ const Screens = {
             showToast(res.error, true);
             return;
           }
-          legacyAccentNoticeShown = false;
           applyAccentColor();
-          if (!Store.hasAccessibleAccentContrast(Store.getAccentColor())) {
-            showToast('Data restored. Your backup accent color has low contrast; using the default blue.', false, TOAST_ERROR_MS);
-          } else {
-            showToast('Data restored.');
-          }
+          showToast('Data restored.');
           goHome();
         });
       }
@@ -1866,12 +1847,19 @@ async function handleAction(actionEl) {
   }
 
   if (action === 'currentMonth') {
-    const month = Store.currentMonthISO();
-    const [y, m] = month.split('-');
-    const start = `${y}-${m}-01`;
-    const monthEnd = lastDayOfMonthISO(month);
-    const tomorrow = Store.tomorrowISO();
-    const end = tomorrow < monthEnd ? tomorrow : monthEnd;
+    const { start, end } = recentMonthsRange(1);
+    if (actionEl.dataset.mode === 'csv') {
+      navigate('csvTypeChoice', { start, end, returnTo: 'summaryMenu' });
+    } else {
+      navigate('summaryResult', { start, end });
+    }
+    return;
+  }
+
+  if (action === 'recentMonths') {
+    const months = Number(actionEl.dataset.months);
+    if (!Number.isInteger(months) || months < 1) return;
+    const { start, end } = recentMonthsRange(months);
     if (actionEl.dataset.mode === 'csv') {
       navigate('csvTypeChoice', { start, end, returnTo: 'summaryMenu' });
     } else {

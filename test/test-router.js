@@ -462,15 +462,16 @@ console.log('--- Running Router & UI Tests ---');
   h.clearTimers();
 }
 
-// 7. F-03: Legacy #0B81FE fallback notice on startup
+// 7. F-03: Stored #0B81FE applies directly with no warning toast
 {
   const h = createHarness({
     initialStorage: {
       expenseApp_accentColor_v1: JSON.stringify('#0B81FE')
     }
   });
-  assert(h.titleEl.textContent === 'Expenses', 'F-03: app starts normally with legacy #0B81FE');
-  assert(h.toastEl.textContent.toLowerCase().includes('low contrast'), 'F-03: non-blocking low-contrast warning toast shown');
+  assert(h.titleEl.textContent === 'Expenses', 'F-03: app starts normally with #0B81FE');
+  assert(h.document.querySelector('meta[name="theme-color"]').getAttribute('content') === '#0B81FE', 'F-03: #0B81FE is applied directly to theme-color meta');
+  assert(h.toastEl.textContent === '', 'F-03: no low-contrast warning toast shown');
   h.clearTimers();
 }
 
@@ -497,20 +498,22 @@ console.log('--- Running Router & UI Tests ---');
   h.clearTimers();
 }
 
-// 10. F-23: Change color validates format BEFORE contrast and normalizes missing #
+// 10. F-23: Change color accepts any valid #RRGGBB, rejects malformed hex, normalizes missing #
 {
   const h = createHarness();
   h.clickAction('nav', { view: 'changeColor' });
+  assert(!h.appEl.innerHTML.includes('colorContrastWarn'), 'F-23: changeColor screen has no contrast warning banner');
   const hex = h.getEl('colorHex');
   const form = h.getEl('changeColorForm');
   hex.value = '#GGGGGG';
   form.dispatchEvent({ type: 'submit' });
-  assert(h.getEl('formError').textContent.includes('#RRGGBB'), 'F-23: malformed hex reports format error, not contrast error');
+  assert(h.getEl('formError').textContent.includes('#RRGGBB'), 'F-23: malformed hex reports format error');
   hex.value = '#FFFF00';
   form.dispatchEvent({ type: 'submit' });
-  assert(h.getEl('formError').textContent.includes('4.5:1'), 'F-23: low-contrast hex reports contrast error');
-  hex.value = '0651A2';
-  form.dispatchEvent({ type: 'submit' });
+  assert(h.Store.getAccentColor() === '#FFFF00', 'F-23: bright color #FFFF00 saves freely');
+  h.clickAction('nav', { view: 'changeColor' });
+  h.getEl('colorHex').value = '0651A2';
+  h.getEl('changeColorForm').dispatchEvent({ type: 'submit' });
   assert(h.Store.getAccentColor() === '#0651A2', 'F-23: valid hex without leading # normalizes and saves');
   h.clearTimers();
 }
@@ -541,6 +544,44 @@ console.log('--- Running Router & UI Tests ---');
   h.clickAction('nav', { view: 'expenseEdit', id: 'ghost-e1' });
   assert(h.getEl('editSaveBtn').disabled === true, 'N-10: Save button disabled for non-[Removed] orphan category');
   assert(h.appEl.innerHTML.includes('GhostCat') && h.appEl.innerHTML.includes('no longer active'), 'N-10: guidance message shown for orphan category');
+  h.clearTimers();
+}
+
+// 13. Summary menu: Display Previous 2 Months and Display Previous 3 Months presets
+{
+  const h = createHarness();
+  h.clickAction('nav', { view: 'summaryMenu' });
+  const html = h.appEl.innerHTML;
+  const idxCurrent = html.indexOf('Display Current Month');
+  const idxPrev2 = html.indexOf('Display Previous 2 Months');
+  const idxPrev3 = html.indexOf('Display Previous 3 Months');
+  const idxPeriod = html.indexOf('Display Period');
+  assert(idxCurrent !== -1 && idxPrev2 > idxCurrent && idxPrev3 > idxPrev2 && idxPeriod > idxPrev3, 'Summary menu orders Previous 2 Months and Previous 3 Months above Display Period');
+
+  const currMonth = h.Store.currentMonthISO();
+  const [y, m] = currMonth.split('-').map(Number);
+  const expectedStart = (monthsBack) => {
+    const total = y * 12 + (m - 1) - (monthsBack - 1);
+    const sy = Math.floor(total / 12);
+    const sm = (total % 12) + 1;
+    return `${String(sy).padStart(4, '0')}-${String(sm).padStart(2, '0')}-01`;
+  };
+  const today = h.Store.todayISO();
+  const tomorrow = h.Store.tomorrowISO();
+  const expectedEnd = tomorrow.slice(0, 7) === currMonth ? tomorrow : today;
+
+  h.clickAction('recentMonths', { months: '2', mode: 'display' });
+  const top2 = h.history.state.stack[h.history.state.stack.length - 1];
+  assert(top2.view === 'summaryResult' && top2.start === expectedStart(2) && top2.end === expectedEnd, 'recentMonths(2) opens summaryResult for previous 2 calendar months');
+
+  h.clickAction('recentMonths', { months: '3', mode: 'display' });
+  const top3 = h.history.state.stack[h.history.state.stack.length - 1];
+  assert(top3.view === 'summaryResult' && top3.start === expectedStart(3) && top3.end === expectedEnd, 'recentMonths(3) opens summaryResult for previous 3 calendar months');
+
+  const stackLen = h.history.state.stack.length;
+  h.clickAction('recentMonths', { months: '0', mode: 'display' });
+  h.clickAction('recentMonths', { months: 'abc', mode: 'display' });
+  assert(h.history.state.stack.length === stackLen, 'recentMonths ignores invalid month counts');
   h.clearTimers();
 }
 

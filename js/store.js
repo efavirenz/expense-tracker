@@ -25,7 +25,6 @@ const Store = (function () {
   const DEFAULT_MERCHANTS = ['Lazada', 'Shopee'];
 
   const DEFAULT_ACCENT_COLOR = '#0866CB';
-  const MIN_ACCENT_CONTRAST = 4.5;
 
   const cache = {};
   const KNOWN_KEYS = Object.values(STORAGE_KEYS);
@@ -77,40 +76,6 @@ const Store = (function () {
       }
     }
     return bytes;
-  }
-
-  function hexToRgb(hex) {
-    if (typeof hex !== 'string' || !HEX_COLOR_PATTERN.test(hex)) return null;
-    const c = hex.slice(1);
-    return {
-      r: parseInt(c.substring(0, 2), 16),
-      g: parseInt(c.substring(2, 4), 16),
-      b: parseInt(c.substring(4, 6), 16)
-    };
-  }
-
-  function relativeLuminance(hex) {
-    const rgb = hexToRgb(hex);
-    if (!rgb) return NaN;
-    const channels = [rgb.r, rgb.g, rgb.b].map(value => {
-      const channel = value / 255;
-      return channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-  }
-
-  function contrastRatio(backgroundHex, foregroundHex) {
-    const background = relativeLuminance(backgroundHex);
-    const foreground = relativeLuminance(foregroundHex);
-    if (!Number.isFinite(background) || !Number.isFinite(foreground)) return NaN;
-    const lighter = Math.max(background, foreground);
-    const darker = Math.min(background, foreground);
-    return (lighter + 0.05) / (darker + 0.05);
-  }
-
-  function hasAccessibleAccentContrast(hex) {
-    if (typeof hex !== 'string' || !HEX_COLOR_PATTERN.test(hex)) return false;
-    return contrastRatio(hex, '#FFFFFF') >= MIN_ACCENT_CONTRAST;
   }
 
   function validateLabelName(rawName, kind, emptyMessage) {
@@ -186,7 +151,7 @@ const Store = (function () {
       return new Set(ids).size === ids.length;
     }
     if (key === STORAGE_KEYS.showMerchants) return typeof value === 'boolean';
-    // Keep shape-only validation at startup so legacy stored accents (e.g. #0B81FE) never trigger Data Recovery.
+    // Accept any valid #RRGGBB hex string.
     if (key === STORAGE_KEYS.accentColor) return typeof value === 'string' && HEX_COLOR_PATTERN.test(value);
     return false;
   }
@@ -927,9 +892,6 @@ const Store = (function () {
       if (typeof data.accentColor !== 'string' || !HEX_COLOR_PATTERN.test(data.accentColor)) {
         return { ok: false, code: 'INVALID_BACKUP', error: 'Backup contains an invalid accent color.' };
       }
-      if (data.version >= 3 && !hasAccessibleAccentContrast(data.accentColor)) {
-        return { ok: false, code: 'INVALID_BACKUP', error: 'Backup accent color is below the 4.5:1 white-text contrast minimum.' };
-      }
     }
 
     const cleanCategories = [];
@@ -1052,9 +1014,6 @@ const Store = (function () {
     if (!HEX_COLOR_PATTERN.test(cleanHex)) {
       return { ok: false, code: 'VALIDATION', error: 'Invalid color code (must be in format #RRGGBB).' };
     }
-    if (!hasAccessibleAccentContrast(cleanHex)) {
-      return { ok: false, code: 'VALIDATION', error: 'Choose a darker accent color. White text on this color is below the 4.5:1 accessibility contrast minimum.' };
-    }
     return writeJSON(STORAGE_KEYS.accentColor, cleanHex);
   }
 
@@ -1151,7 +1110,7 @@ const Store = (function () {
     getMerchants, rememberMerchant, merchantExists, addMerchant, renameMerchant, deleteMerchant,
     getExpenses, addExpense, updateExpense, deleteExpense, getExpensesForDate, getExpensesForMonth, getExpensesInRange, getExpensesInRangeFiltered, searchExpenses,
     summarizeByCategory, summarizeByCategoryAndMerchant, grandTotal, summaryToCSV, expensesToCSV,
-    exportBackup, importBackup, getShowMerchants, setShowMerchants, getAccentColor, setAccentColor, hasAccessibleAccentContrast,
+    exportBackup, importBackup, getShowMerchants, setShowMerchants, getAccentColor, setAccentColor,
     getRecoveryState, exportRecoveryData, restoreRecoverySnapshot, resetRecoveryData,
     beginReadBatch, endReadBatch,
     RESERVED_CATEGORY, NO_MERCHANT_LABEL, MAX_BACKUP_BYTES, DEFAULT_ACCENT_COLOR

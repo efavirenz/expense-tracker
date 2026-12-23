@@ -396,15 +396,6 @@ textarea {
   font-size: 14px;
 }
 
-.form-warning {
-  background: #FDF3E7;
-  color: var(--warn);
-  border: 1px solid #F0D2B2;
-  padding: 10px 14px;
-  border-radius: 10px;
-  font-size: 14px;
-}
-
 .form-actions {
   display: flex;
   gap: 10px;

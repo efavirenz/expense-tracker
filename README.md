@@ -77,10 +77,11 @@ Category / Merchant*) and an optional **merchant** (e.g. `Shopee`, `Lazada`,
   mobile browsers trigger each download from its own direct user tap.
 - **Tomorrow-date reconciliation policy**: **Add Expense** is capped at today,
   while edits and backup imports tolerate tomorrow's date to handle timezone
-  skew between devices. **Summary → Display Current Month**, **Save to CSV →
+  skew between devices. **Summary → Display Current Month**, **Display
+  Previous 2 Months**, **Display Previous 3 Months**, **Save to CSV →
   Current Month**, and **Choose Period** include tomorrow (clamped to the last
-  day of the current month for Current Month summaries) so totals match **Home**
-  and **View / Edit Expenses**.
+  day of the current month for Current Month and Previous 2/3 Months summaries)
+  so totals match **Home** and **View / Edit Expenses**.
 - Backup restore files are capped at **5 MB** measured in UTF-8 bytes in both
   the UI and the Store data layer.
 - On iPhone, "downloading" a file from Safari opens the share sheet /
@@ -99,8 +100,8 @@ Two things were added during planning review, both agreed on beforehand:
 
 ## Release and cache versions
 
-The home-screen label is the user-facing application release (`v11.6`). The
-Service Worker cache name (`expense-tracker-v27`) is an independent cache
+The home-screen label is the user-facing application release (`v11.7`). The
+Service Worker cache name (`expense-tracker-v28`) is an independent cache
 revision, not a second spelling of the application version. Increment the cache
 revision whenever an app-shell asset or Service Worker caching behavior changes;
 update the app version when publishing a user-facing release.
@@ -115,10 +116,16 @@ update the app version when publishing a user-facing release.
   exceptions; other interactive controls retain 48px minimum targets where
   applicable.
 - The app-shell CSP does not use `unsafe-inline`: `default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'none';`. (`frame-ancestors` cannot be set via `<meta>` on static GitHub Pages hosting.) Validate theme preview/save and main UI flows in browser DevTools after CSP changes.
-- The default accent (`#0866CB`) keeps white text at or above the 4.5:1 WCAG AA contrast ratio; accent saves and version 3 backup imports are rejected when white-on-accent contrast is lower. Existing legacy stored colors (such as pre-v11.5 `#0B81FE`) still open normally using the `#0866CB` fallback display with a non-blocking warning toast.
+- The default accent (`#0866CB`) remains unchanged; users can choose any valid `#RRGGBB` accent color freely in Change color or backup imports without a 4.5:1 white-text contrast restriction.
 - The Home version badge stays visually 24px tall while expanding its transparent hit target to 48 × 48 CSS pixels. Tapping it checks online status, shows a confirmation dialog, and probes server reachability before clearing cached assets.
 
 ## Changelog
+
+**v11.7 — Free Accent Color Selection & Summary 2/3 Month Presets**
+- Removed the 4.5:1 white-text contrast restriction from `Store.setAccentColor`, v3 backup imports, `applyAccentColor`, `Change color`, and `Backup & Restore` so users can choose any valid `#RRGGBB` accent color freely (default remains `#0866CB`).
+- Removed the unused `.form-warning` style and contrast helper exports.
+- Added **Display Previous 2 Months** and **Display Previous 3 Months** buttons directly above **Display Period…** in the Summary menu (calendar months including the current month, using the same tomorrow-clamped-to-month-end ceiling as **Display Current Month**).
+- Updated user-facing release label to `v11.7`; Service Worker cache revision advanced to `expense-tracker-v28`.
 
 **v11.6 — Remediation Audit Hardening, Reconciliation & Test Expansion**
 - Made `commitTransaction` strictly two-phase (prepare/validate/serialize all updates before writing) and enforced `MAX_LABELS` across all mutators, derived backup merchants, and legacy v1/v2 orphan migrations (`F-01`, `F-06`, `N-07`).
