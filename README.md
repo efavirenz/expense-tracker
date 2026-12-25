@@ -50,19 +50,26 @@ Category / Merchant*) and an optional **merchant** (e.g. `Shopee`, `Lazada`,
   This is a complete application-data export of every category, merchant, and
   expense (not a byte-for-byte snapshot of browser storage) — the way to recover
   your data if it is cleared, or to move it to a new
-  phone. Backup files are versioned. Current exports use **version 3**, which
-  includes the merchant list, per-expense merchant values, accent color, and an
-  explicit policy marker plus the IDs of existing virtual `[Removed]` expenses.
-  Version 1 and 2 backups remain supported. Older orphaned categories are preserved during
-  migration rather than silently discarded.
+  phone. Backup files are versioned. Current exports use **version 4**, which
+  includes the merchant list, per-expense merchant values, accent color, an
+  explicit policy marker plus the IDs of existing virtual `[Removed]` expenses,
+  and optional `favorites`, `preferences`, `categoryRules`, and
+  `recurringPresets`. Version 1, 2, and 3 backups remain supported. Older
+  orphaned categories are preserved during migration rather than silently discarded.
 - New backups keep `[Removed]` out of the active category list. It is a
   virtual fallback used only for expenses whose original category was deleted.
   The app preserves existing `[Removed]` expenses when exporting and restoring
-  its own v3 backup using the `removedExpenseIds` list, but does not allow new
+  its own v3/v4 backup using the `removedExpenseIds` list, but does not allow new
   or unlisted expenses to be assigned to it.
 - Expense amounts must be positive THB values with at most **two decimal
-  places**. Inputs such as `12abc`, `1e2`, `0.004` and `10.999` are rejected;
-  the app does not silently round extra decimal places.
+  places**. Direct numeric inputs such as `12abc`, `1e2`, `0.004` and `10.999`
+  are rejected; the app does not silently round extra decimal places. Arithmetic
+  expressions entered on the in-app calculator keypad (e.g. `100÷3`) truncate
+  final results with more than two decimal places toward zero (no rounding up or
+  down) in both live preview and on save while keeping intermediate math exact.
+- **Import Bank Slip** runs entirely on-device using self-hosted `tesseract.js`
+  (no server upload, no API cost). Extracted dates (Thai Buddhist Era → CE) and
+  THB amounts are always marked for verification and never auto-saved.
 - If the app detects malformed or inaccessible stored data, it opens a
   **Data Recovery Required** screen instead of starting with empty defaults.
   Export the raw recovery JSON and keep it safe before choosing to reset the
@@ -100,8 +107,8 @@ Two things were added during planning review, both agreed on beforehand:
 
 ## Release and cache versions
 
-The home-screen label is the user-facing application release (`v11.7`). The
-Service Worker cache name (`expense-tracker-v28`) is an independent cache
+The home-screen label is the user-facing application release (`v13.0`). The
+Service Worker cache name (`expense-tracker-v42`) is an independent cache
 revision, not a second spelling of the application version. Increment the cache
 revision whenever an app-shell asset or Service Worker caching behavior changes;
 update the app version when publishing a user-facing release.
@@ -115,11 +122,23 @@ update the app version when publishing a user-facing release.
   13px, and amount typography remains separate. These Summary links are compact
   exceptions; other interactive controls retain 48px minimum targets where
   applicable.
-- The app-shell CSP does not use `unsafe-inline`: `default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'none';`. (`frame-ancestors` cannot be set via `<meta>` on static GitHub Pages hosting.) Validate theme preview/save and main UI flows in browser DevTools after CSP changes.
+- The app-shell CSP does not use `unsafe-inline`: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' data: blob:; style-src 'self'; style-src-attr 'none'; img-src 'self' data: blob:; base-uri 'none'; object-src 'none'; form-action 'none';`. (`frame-ancestors` cannot be set via `<meta>` on static GitHub Pages hosting.) Validate theme preview/save and main UI flows in browser DevTools after CSP changes.
 - The default accent (`#0866CB`) remains unchanged; users can choose any valid `#RRGGBB` accent color freely in Change color or backup imports without a 4.5:1 white-text contrast restriction.
 - The Home version badge stays visually 24px tall while expanding its transparent hit target to 48 × 48 CSS pixels. Tapping it checks online status, shows a confirmation dialog, and probes server reachability before clearing cached assets.
 
 ## Changelog
+
+**v13.0 — Fast Entry, Local Intelligence, Insights & On-Device Thai Bank Slip OCR**
+- **Add Expense Redesign & In-App Calculator Keypad**: Elevated primary `+ Add Expense` CTA on Home, single-screen THB amount hero (`inputmode="none"`), custom 4×4 numeric + operator keypad (`+ − × ÷ =`) with exact `BigInt` rational math and truncation (no rounding up/down) for expression results exceeding 2 decimals, `Today`/`Yesterday` quick date pills, quick category chips synced with `<select>`, and collapsible `More details` (Merchant + Note).
+- **Quick Expense Favorites & Backup v4**: Saved reusable favorites with ordering, history-based suggestions, atomic rename/delete cascades, and Backup schema **v4** (backward-compatible with v1/v2/v3).
+- **Time-of-Day Frequent Categories**: Ranks up to 6 quick category chips using a 90-day window weighted by local time-of-day buckets with recency tie-breaks and alphabetical fallback.
+- **Save Flow, Undo & Start-on-Add**: Added `Save & Another`, remembered `lastCategory`/`lastMerchant`, monotonic-versioned Undo toast (`7s`), and optional `Open app on Add Expense` toggle on Home.
+- **Local Rule-Based Category Suggestions**: Added `js/rules.js` (`CategoryRules`) with deterministic precedence (learned rule → merchant history → favorite → similar notes → Thai/English keywords), non-overwriting suggestion banner (`Use` / `×`), and `Learned Category Rules` management screen.
+- **Natural-Language Quick Entry**: Added `js/nlp.js` (`ExpenseParser`) for collapsible Thai/English quick entry (`today`/`วันนี้`, `yesterday`/`เมื่อวาน`, `เมื่อวานซืน`, ISO dates, digit-containing labels like `7-11`/`3BB`, currency disambiguation).
+- **Recurring Expense Presets**: Added weekly/monthly/yearly presets with month-end and leap-day clamping, `Due Now`/`Upcoming`/`Paused` management, Home due banner, duplicate-period guard, and explicit-Save prefilled recording.
+- **Spending Insights & Calendar View**: Added MoM Spending Insights (native CSP-safe `<progress>` bars, notable changes, top 5 largest expenses, drill-down links) and a 7-column Calendar View at the top of Summary above `Display Today`.
+- **On-Device Thai Bank Slip OCR**: Added `js/slip-ocr.js` (`SlipOCR`) and lazy-loaded self-hosted `vendor/tesseract/` (`tesseract.js` v5 + `tessdata_fast` `tha`/`eng`, Apache 2.0, outside `CORE_SHELL`). Extracts Date (Thai Buddhist Era 2/4-digit → CE `YYYY-MM-DD`) and THB Amount locally (no uploads, no QR, no auto-save), prefills `#expDate`/`#expAmount` for review, shows progress/Cancel controls, and hides the privacy hint until import completes.
+- Updated user-facing release label to `v13.0`; Service Worker cache revision advanced to `expense-tracker-v42`.
 
 **v11.7 — Free Accent Color Selection & Summary 2/3 Month Presets**
 - Removed the 4.5:1 white-text contrast restriction from `Store.setAccentColor`, v3 backup imports, `applyAccentColor`, `Change color`, and `Backup & Restore` so users can choose any valid `#RRGGBB` accent color freely (default remains `#0866CB`).

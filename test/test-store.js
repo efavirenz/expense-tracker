@@ -195,13 +195,13 @@ console.log('--- Running Store Tests ---');
   assert(!JSON.parse(localStorage.getItem('expenseApp_categories_v1')).includes('[Removed]'), 'Legacy migration keeps [Removed] out of active categories');
   assert(Store.getExpenses()[0].category === '[Removed]', 'Legacy orphan expense is preserved');
   const exported = JSON.parse(Store.exportBackup());
-  assert(exported.version === 3 && exported.removedCategoryPolicy === 'virtual-orphan-v1', 'New backups use v3 with explicit virtual-orphan policy');
-  assert(exported.removedExpenseIds.includes('legacy-1'), 'v3 export records the IDs of existing virtual orphan expenses');
-  assert(!exported.categories.includes('[Removed]'), 'New v3 category list excludes [Removed]');
+  assert(exported.version === 4 && exported.removedCategoryPolicy === 'virtual-orphan-v1', 'New backups use v4 with explicit virtual-orphan policy');
+  assert(exported.removedExpenseIds.includes('legacy-1'), 'v4 export records the IDs of existing virtual orphan expenses');
+  assert(!exported.categories.includes('[Removed]'), 'New v4 category list excludes [Removed]');
   const roundTrip = createEnvironment();
   roundTrip.Store.init();
-  assert(roundTrip.Store.importBackup(JSON.stringify(exported)).ok, 'A v3 backup from this app can be restored');
-  assert(roundTrip.Store.getExpenses()[0].category === '[Removed]', 'v3 restore preserves an existing virtual orphan');
+  assert(roundTrip.Store.importBackup(JSON.stringify(exported)).ok, 'A v4 backup from this app can be restored');
+  assert(roundTrip.Store.getExpenses()[0].category === '[Removed]', 'v4 restore preserves an existing virtual orphan');
 
   const forgedV3 = { ...exported, removedCategoryPolicy: undefined };
   assert(!roundTrip.Store.importBackup(JSON.stringify(forgedV3)).ok, 'v3 backup cannot introduce [Removed] expenses without the explicit orphan marker');
@@ -742,6 +742,569 @@ console.log('--- Running Store Tests ---');
     expenseApp_accentColor_v1: JSON.stringify('#0866CB')
   });
   assert(Store.init().ok && Store.getRecoveryState() === null, 'F-18: legacy duplicates and non-[Removed] orphans do not trigger Data Recovery');
+}
+
+// Step 2: Quick Expense Favorites CRUD, reorder, cascades, suggestions, Backup v4, and recovery.
+{
+  const { Store, localStorage } = createEnvironment();
+  assert(Store.init().ok, 'Step 2: clean init succeeds');
+  assert(localStorage.getItem('expenseApp_favorites_v1') === null, 'Step 2: favorites key is lazily omitted until first write');
+  assertEqual(Store.getFavorites(), [], 'Step 2: default favorites list is empty');
+
+  const coffee = Store.addFavorite({ name: 'Coffee', amount: '65', category: 'Food & Drink🍔', merchant: 'Amazon', note: 'Iced latte' });
+  assert(coffee.ok && coffee.record.amount === 65 && coffee.record.merchant === 'Amazon', 'Step 2: addFavorite saves preset with amount and merchant');
+  const bts = Store.addFavorite({ name: 'BTS', amount: '', category: 'Transportation🚗', merchant: '', note: 'Commute' });
+  assert(bts.ok && bts.record.amount === null, 'Step 2: addFavorite supports amount-less preset (null)');
+  assert(Store.addFavorite({ name: 'coffee', amount: 70, category: 'Food & Drink🍔' }).code === 'CONFLICT', 'Step 2: duplicate favorite name (case-insensitive) returns CONFLICT');
+  assert(Store.addFavorite({ name: 'BadCat', amount: 10, category: Store.RESERVED_CATEGORY }).code === 'VALIDATION', 'Step 2: addFavorite rejects reserved [Removed] category');
+  assert(Store.addFavorite({ name: 'BadAmt', amount: '10.123', category: 'Food & Drink🍔' }).code === 'VALIDATION', 'Step 2: addFavorite rejects >2 decimal THB amount');
+
+  const exp = Store.addExpense({ date: Store.todayISO(), amount: 65, category: 'Food & Drink🍔', merchant: 'Amazon', note: 'Original' });
+  assert(exp.ok, 'Step 2: fixture expense saved');
+  assert(Store.updateFavorite(coffee.record.id, { name: 'Morning Coffee', amount: '75.50', category: 'Food & Drink🍔', merchant: 'Amazon', note: 'Updated note' }).ok, 'Step 2: updateFavorite succeeds');
+  assert(Store.getExpenses()[0].amount === 65 && Store.getExpenses()[0].note === 'Original', 'Step 2: updating a favorite never modifies saved expenses');
+
+  // Reordering and boundary no-ops
+  assert(Store.moveFavorite(coffee.record.id, 'up').moved === false, 'Step 2: moveFavorite up at index 0 is a no-op');
+  assert(Store.moveFavorite(bts.record.id, 'down').moved === false, 'Step 2: moveFavorite down at last index is a no-op');
+  assert(Store.moveFavorite(bts.record.id, 'up').moved === true, 'Step 2: moveFavorite swaps adjacent favorites');
+  assertEqual(Store.getFavorites().map(f => f.name), ['BTS', 'Morning Coffee'], 'Step 2: favorite order persists after move');
+  assert(Store.moveFavorite(bts.record.id, 'sideways').code === 'VALIDATION', 'Step 2: moveFavorite rejects invalid direction');
+  assert(Store.moveFavorite('missing-id', 'up').code === 'NOT_FOUND', 'Step 2: moveFavorite reports missing ID');
+
+  // Max 100 favorites limit
+  const capEnv = createEnvironment({
+    expenseApp_favorites_v1: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
+      id: `fav-${i}`, name: `Fav ${i}`, amount: 10, category: 'Food & Drink🍔', merchant: '', note: ''
+    })))
+  });
+  capEnv.Store.init();
+  assert(capEnv.Store.addFavorite({ name: 'Fav 100', amount: 10, category: 'Food & Drink🍔' }).code === 'LIMIT', 'Step 2: 101st favorite returns LIMIT');
+
+  // Atomic category & merchant rename/delete cascades
+  assert(Store.addCategory('Snacks').ok, 'Step 2: temp category added');
+  const snackFav = Store.addFavorite({ name: 'Afternoon Snack', amount: 40, category: 'Snacks', merchant: 'Shopee', note: '' });
+  assert(snackFav.ok, 'Step 2: snack favorite added');
+  assert(Store.renameCategory('Snacks', 'Treats').ok, 'Step 2: renameCategory succeeds');
+  assert(Store.getFavorites().find(f => f.id === snackFav.record.id).category === 'Treats', 'Step 2: renameCategory cascades to favorites');
+  assert(Store.renameMerchant('Shopee', 'ShopeeTH').ok, 'Step 2: renameMerchant succeeds');
+  assert(Store.getFavorites().find(f => f.id === snackFav.record.id).merchant === 'ShopeeTH', 'Step 2: renameMerchant cascades to favorites');
+  assert(Store.deleteMerchant('ShopeeTH').ok, 'Step 2: deleteMerchant succeeds');
+  assert(Store.getFavorites().find(f => f.id === snackFav.record.id).merchant === '', 'Step 2: deleteMerchant clears favorite merchant');
+  assert(Store.deleteCategory('Treats').ok, 'Step 2: deleteCategory succeeds');
+  assert(Store.getFavorites().find(f => f.id === snackFav.record.id).category === '', 'Step 2: deleteCategory clears favorite category instead of persisting [Removed]');
+  assert(Store.getRecoveryState() === null, 'Step 2: cleared favorite category remains valid on recovery checks');
+
+  // Delete favorite is idempotent and never touches expenses
+  const expCountBeforeDel = Store.getExpenses().length;
+  const delFav = Store.deleteFavorite(snackFav.record.id);
+  assert(delFav.ok && delFav.deleted === true && Store.getExpenses().length === expCountBeforeDel, 'Step 2: deleteFavorite leaves expenses untouched');
+  const delAgain = Store.deleteFavorite(snackFav.record.id);
+  assert(delAgain.ok && delAgain.deleted === false, 'Step 2: deleteFavorite is idempotent when missing');
+
+  // History suggestions (getSuggestedFavorites)
+  const sugEnv = createEnvironment();
+  sugEnv.Store.init();
+  const t = sugEnv.Store.todayISO();
+  for (let i = 0; i < 4; i++) {
+    sugEnv.Store.addExpense({ date: t, amount: 50, category: 'Food & Drink🍔', merchant: 'Cafe A' });
+  }
+  for (let i = 0; i < 3; i++) {
+    sugEnv.Store.addExpense({ date: t, amount: 90, category: 'Food & Drink🍔', merchant: 'Cafe A' });
+  }
+  for (let i = 0; i < 2; i++) {
+    sugEnv.Store.addExpense({ date: t, amount: 20, category: '7-11🏪', merchant: '7-11' });
+  }
+  sugEnv.Store.addCategory('TempCat');
+  for (let i = 0; i < 3; i++) {
+    sugEnv.Store.addExpense({ date: t, amount: 15, category: 'TempCat' });
+  }
+  sugEnv.Store.deleteCategory('TempCat');
+  const suggestions = sugEnv.Store.getSuggestedFavorites({ minCount: 3, limit: 5 });
+  assert(suggestions.length === 2, 'Step 2: getSuggestedFavorites excludes <minCount and [Removed] combos');
+  assert(suggestions[0].amount === 50 && suggestions[0].count === 4, 'Step 2: getSuggestedFavorites ranks by frequency desc');
+  assert(suggestions[0].name !== suggestions[1].name, 'Step 2: getSuggestedFavorites deduplicates colliding preset names');
+  sugEnv.Store.addFavorite({ name: 'Saved Cafe 50', amount: 50, category: 'Food & Drink🍔', merchant: 'Cafe A' });
+  const afterSaved = sugEnv.Store.getSuggestedFavorites({ minCount: 3, limit: 5 });
+  assert(afterSaved.length === 1 && afterSaved[0].amount === 90, 'Step 2: getSuggestedFavorites excludes already-saved favorites');
+
+  // Backup v4 export/import, validation, rollback, and v3 overwrite semantics
+  const v4Json = Store.exportBackup();
+  const v4Data = JSON.parse(v4Json);
+  assert(v4Data.version === 4 && Array.isArray(v4Data.favorites) && v4Data.favorites.length === 2, 'Step 2: exportBackup emits v4 with favorites');
+  const v4Target = createEnvironment();
+  v4Target.Store.init();
+  assert(v4Target.Store.importBackup(v4Json).ok && v4Target.Store.getFavorites().length === 2, 'Step 2: v4 backup restores favorites');
+
+  const badFavResv = { ...v4Data, favorites: [{ id: 'bad-1', name: 'Bad', amount: 10, category: '[Removed]' }] };
+  assert(v4Target.Store.importBackup(JSON.stringify(badFavResv)).code === 'RESERVED_CATEGORY', 'Step 2: v4 import rejects reserved category in favorites');
+  const badFavUnknown = { ...v4Data, favorites: [{ id: 'bad-2', name: 'Bad', amount: 10, category: 'NoSuchCat' }] };
+  assert(v4Target.Store.importBackup(JSON.stringify(badFavUnknown)).code === 'UNKNOWN_CATEGORY', 'Step 2: v4 import rejects unknown category in favorites');
+  const badFavDup = { ...v4Data, favorites: [
+    { id: 'd-1', name: 'Tea', amount: 30, category: v4Data.categories[0] },
+    { id: 'd-2', name: 'tea', amount: 40, category: v4Data.categories[0] }
+  ] };
+  assert(v4Target.Store.importBackup(JSON.stringify(badFavDup)).code === 'INVALID_FAVORITE', 'Step 2: v4 import rejects duplicate favorite names');
+
+  const v4Baseline = v4Target.localStorage._dump();
+  v4Target.localStorage._fail('setItem', 'expenseApp_favorites_v1', 'QuotaExceededError');
+  const failAtFav = v4Target.Store.importBackup(v4Json);
+  assert(!failAtFav.ok && failAtFav.code === 'STORAGE_QUOTA', 'Step 2: v4 restore reports favorites write failure');
+  assertEqual(v4Target.localStorage._dump(), v4Baseline, 'Step 2: failed favorites write rolls back all keys atomically');
+
+  const v3NoFavs = JSON.stringify({
+    app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
+    categories: ['Food'], merchants: [], expenses: []
+  });
+  assert(v4Target.Store.importBackup(v3NoFavs).ok && v4Target.Store.getFavorites().length === 0, 'Step 2: restoring v3 backup resets favorites cleanly to []');
+
+  // Corrupt persisted favorites triggers Data Recovery without losing expenses
+  const corruptEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: JSON.stringify([{ id: 'keep-1', date: t, amount: 20, category: 'Food', merchant: '', note: '' }]),
+    expenseApp_merchants_v1: JSON.stringify([]),
+    expenseApp_showMerchants_v1: 'true',
+    expenseApp_accentColor_v1: JSON.stringify('#0866CB'),
+    expenseApp_favorites_v1: JSON.stringify([{ id: 'bad', name: 'Bad', category: '[Removed]' }])
+  });
+  const corruptInit = corruptEnv.Store.init();
+  assert(!corruptInit.ok && corruptInit.code === 'INVALID_STORED_DATA', 'Step 2: corrupt persisted favorites triggers Data Recovery');
+  assert(corruptEnv.Store.resetRecoveryData().ok, 'Step 2: recovery reset fixes invalid favorites key');
+  assert(corruptEnv.Store.getExpenses().length === 1 && corruptEnv.Store.getFavorites().length === 0, 'Step 2: recovery reset preserves valid expenses and resets only favorites');
+}
+
+// Step 3: Recent, frequent, and time-of-day category ranking.
+{
+  const { Store } = createEnvironment();
+  Store.init();
+  const selectable = Store.getSelectableCategories();
+  assertEqual(
+    Store.getFrequentCategories({ windowDays: 90, limit: 6 }),
+    selectable.slice(0, 6),
+    'Step 3: empty history falls back to first 6 alphabetical categories'
+  );
+
+  const localISO = (y, m, d, hour) => new Date(y, m - 1, d, hour, 0, 0).toISOString();
+  const pad = (n) => String(n).padStart(2, '0');
+  const dateStr = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
+  const morningNow = new Date(2026, 11, 25, 8, 30, 0);
+  const eveningNow = new Date(2026, 11, 25, 20, 30, 0);
+
+  // Sparse history: 2 categories used, remaining filled from configured alphabetical order
+  const sparseEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta', 'Omega']),
+    expenseApp_expenses_v1: JSON.stringify([
+      { id: 's1', date: dateStr(2026, 12, 24), amount: 10, category: 'Zeta', merchant: '', note: '', createdAt: localISO(2026, 12, 24, 8) },
+      { id: 's2', date: dateStr(2026, 12, 24), amount: 10, category: 'Zeta', merchant: '', note: '', createdAt: localISO(2026, 12, 24, 9) },
+      { id: 's3', date: dateStr(2026, 12, 24), amount: 10, category: 'Omega', merchant: '', note: '', createdAt: localISO(2026, 12, 24, 15) }
+    ])
+  });
+  sparseEnv.Store.init();
+  assertEqual(
+    sparseEnv.Store.getFrequentCategories({ windowDays: 90, limit: 6, now: morningNow }),
+    ['Zeta', 'Omega', 'Alpha', 'Beta', 'Delta', 'Epsilon'],
+    'Step 3: sparse history puts used categories first and fills remaining slots alphabetically'
+  );
+  assertEqual(
+    sparseEnv.Store.getSelectableCategories(),
+    ['Alpha', 'Beta', 'Delta', 'Epsilon', 'Gamma', 'Omega', 'Zeta'],
+    'Step 3: global getSelectableCategories order stays alphabetical'
+  );
+
+  // Time-of-day boost, 90-day cutoff, tie-breaking by recency, and prototype-safe keys
+  const rankExpenses = [];
+  let seq = 0;
+  // MorningCat: 3× at 08:00 (morning score = 3 + 1.5 = 4.5; evening score = 3.0)
+  for (let i = 0; i < 3; i++) {
+    rankExpenses.push({ id: `m-${++seq}`, date: dateStr(2026, 12, 20), amount: 50, category: 'MorningCat', merchant: '', note: '', createdAt: localISO(2026, 12, 20, 8) });
+  }
+  // EveningCat: 4× at 20:00 (morning score = 4.0; evening score = 4 + 2.0 = 6.0)
+  for (let i = 0; i < 4; i++) {
+    rankExpenses.push({ id: `e-${++seq}`, date: dateStr(2026, 12, 21), amount: 50, category: 'EveningCat', merchant: '', note: '', createdAt: localISO(2026, 12, 21, 20) });
+  }
+  // OldCat: 10× outside 90-day window (must be ignored)
+  for (let i = 0; i < 10; i++) {
+    rankExpenses.push({ id: `o-${++seq}`, date: dateStr(2026, 8, 1), amount: 50, category: 'OldCat', merchant: '', note: '', createdAt: localISO(2026, 8, 1, 8) });
+  }
+  // Tie breaking: TieNew and TieOld both 2× at midday (12:00)
+  for (let i = 0; i < 2; i++) {
+    rankExpenses.push({ id: `tn-${++seq}`, date: dateStr(2026, 12, 23), amount: 20, category: 'TieNew', merchant: '', note: '', createdAt: localISO(2026, 12, 23, 12) });
+    rankExpenses.push({ id: `to-${++seq}`, date: dateStr(2026, 12, 10), amount: 20, category: 'TieOld', merchant: '', note: '', createdAt: localISO(2026, 12, 10, 12) });
+  }
+  // Deleted orphan category must never appear
+  rankExpenses.push({ id: 'del-1', date: dateStr(2026, 12, 24), amount: 99, category: '[Removed]', merchant: '', note: '', createdAt: localISO(2026, 12, 24, 8) });
+
+  const rankEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['MorningCat', 'EveningCat', 'OldCat', 'TieNew', 'TieOld', 'Unused', 'constructor']),
+    expenseApp_expenses_v1: JSON.stringify(rankExpenses)
+  });
+  rankEnv.Store.init();
+
+  const morningRanked = rankEnv.Store.getFrequentCategories({ windowDays: 90, limit: 6, now: morningNow });
+  assert(morningRanked[0] === 'MorningCat' && morningRanked[1] === 'EveningCat', 'Step 3: time-of-day boost promotes MorningCat above EveningCat in the morning');
+  assert(morningRanked.indexOf('TieNew') === 2 && morningRanked.indexOf('TieOld') === 3, 'Step 3: ties break by most recently used date');
+  assert(morningRanked.indexOf('OldCat') > morningRanked.indexOf('TieOld'), 'Step 3: expenses older than 90-day window do not boost OldCat ahead of recent categories');
+  assert(!rankEnv.Store.getFrequentCategories({ windowDays: 90, limit: 4, now: morningNow }).includes('OldCat'), 'Step 3: expenses older than 90-day window are excluded from ranked top 4');
+  assert(!morningRanked.includes('[Removed]'), 'Step 3: reserved [Removed] category never appears in frequent picks');
+
+  const eveningRanked = rankEnv.Store.getFrequentCategories({ windowDays: 90, limit: 6, now: eveningNow });
+  assert(eveningRanked[0] === 'EveningCat' && eveningRanked[1] === 'MorningCat', 'Step 3: EveningCat leads in the evening time bucket');
+
+  // Renaming transfers historical frequency; deleting excludes category
+  assert(rankEnv.Store.renameCategory('EveningCat', 'DinnerCat').ok, 'Step 3: renameCategory succeeds');
+  const afterRename = rankEnv.Store.getFrequentCategories({ windowDays: 90, limit: 6, now: eveningNow });
+  assert(afterRename[0] === 'DinnerCat', 'Step 3: renamed category retains its historical ranking');
+  assert(rankEnv.Store.deleteCategory('DinnerCat').ok, 'Step 3: deleteCategory succeeds');
+  const afterDelete = rankEnv.Store.getFrequentCategories({ windowDays: 90, limit: 6, now: eveningNow });
+  assert(!afterDelete.includes('DinnerCat') && !afterDelete.includes('[Removed]'), 'Step 3: deleted category and [Removed] are excluded after deletion');
+}
+
+// Step 5: Preferences, mutation version, cascades, Backup v4, and recovery.
+{
+  const { Store, localStorage, window } = createEnvironment();
+  assert(Store.init().ok, 'Step 5: clean init succeeds');
+  assert(localStorage.getItem('expenseApp_preferences_v1') === null, 'Step 5: preferences key is lazily omitted until first write');
+  assertEqual(Store.getPreferences(), { lastCategory: '', lastMerchant: '', startOnAddExpense: false }, 'Step 5: default preferences match expected values');
+
+  const v0 = Store.getMutationVersion();
+  assert(Store.setPreferences({ lastCategory: 'Food & Drink🍔', lastMerchant: 'Shopee', startOnAddExpense: true }).ok, 'Step 5: setPreferences saves valid preferences');
+  assert(Store.getMutationVersion() === v0 + 1, 'Step 5: getMutationVersion increments on write');
+  assertEqual(Store.getPreferences(), { lastCategory: 'Food & Drink🍔', lastMerchant: 'Shopee', startOnAddExpense: true }, 'Step 5: saved preferences round-trip cleanly');
+
+  assert(Store.setPreferences({ lastCategory: Store.RESERVED_CATEGORY }).code === 'RESERVED_CATEGORY', 'Step 5: setPreferences blocks reserved category');
+  assert(Store.setPreferences({ lastCategory: 'NoSuchCategory' }).code === 'VALIDATION', 'Step 5: setPreferences blocks unknown category');
+  assert(Store.setPreferences({ startOnAddExpense: 'yes' }).code === 'VALIDATION', 'Step 5: setPreferences blocks non-boolean startOnAddExpense');
+  assert(Store.setPreferences(null).code === 'VALIDATION', 'Step 5: setPreferences blocks non-object input');
+
+  // Cross-tab storage event increments mutation version
+  const vBeforeEvt = Store.getMutationVersion();
+  window._trigger('storage', { key: 'expenseApp_expenses_v1' });
+  assert(Store.getMutationVersion() === vBeforeEvt + 1, 'Step 5: storage event increments mutation version');
+
+  // Cascades on rename & delete
+  assert(Store.addCategory('PrefCat').ok && Store.setPreferences({ lastCategory: 'PrefCat', lastMerchant: 'Shopee' }).ok, 'Step 5: temp category preference set');
+  assert(Store.renameCategory('PrefCat', 'PrefCatRenamed').ok, 'Step 5: renameCategory succeeds');
+  assert(Store.getPreferences().lastCategory === 'PrefCatRenamed', 'Step 5: renameCategory cascades to lastCategory preference');
+  assert(Store.renameMerchant('Shopee', 'ShopeeNew').ok, 'Step 5: renameMerchant succeeds');
+  assert(Store.getPreferences().lastMerchant === 'ShopeeNew', 'Step 5: renameMerchant cascades to lastMerchant preference');
+  assert(Store.deleteMerchant('ShopeeNew').ok, 'Step 5: deleteMerchant succeeds');
+  assert(Store.getPreferences().lastMerchant === '', 'Step 5: deleteMerchant clears lastMerchant preference');
+  assert(Store.deleteCategory('PrefCatRenamed').ok, 'Step 5: deleteCategory succeeds');
+  assert(Store.getPreferences().lastCategory === '', 'Step 5: deleteCategory clears lastCategory preference');
+
+  // Backup v4 export/import, validation, rollback, and v3 reset
+  Store.setPreferences({ lastCategory: 'Food & Drink🍔', lastMerchant: 'Lazada', startOnAddExpense: true });
+  const v4Json = Store.exportBackup();
+  const v4Obj = JSON.parse(v4Json);
+  assertEqual(v4Obj.preferences, { lastCategory: 'Food & Drink🍔', lastMerchant: 'Lazada', startOnAddExpense: true }, 'Step 5: v4 export includes preferences');
+
+  const target = createEnvironment();
+  target.Store.init();
+  assert(target.Store.importBackup(v4Json).ok, 'Step 5: v4 backup with preferences restores');
+  assertEqual(target.Store.getPreferences(), { lastCategory: 'Food & Drink🍔', lastMerchant: 'Lazada', startOnAddExpense: true }, 'Step 5: restored preferences match exported values');
+
+  const badPrefResv = { ...v4Obj, preferences: { lastCategory: '[Removed]', lastMerchant: '', startOnAddExpense: false } };
+  assert(target.Store.importBackup(JSON.stringify(badPrefResv)).code === 'RESERVED_CATEGORY', 'Step 5: v4 import rejects reserved category in preferences');
+  const badPrefBool = { ...v4Obj, preferences: { lastCategory: '', lastMerchant: '', startOnAddExpense: 1 } };
+  assert(target.Store.importBackup(JSON.stringify(badPrefBool)).code === 'INVALID_BACKUP', 'Step 5: v4 import rejects non-boolean startOnAddExpense');
+
+  const baseline = target.localStorage._dump();
+  target.localStorage._fail('setItem', 'expenseApp_preferences_v1', 'QuotaExceededError');
+  const failPref = target.Store.importBackup(v4Json);
+  assert(!failPref.ok && failPref.code === 'STORAGE_QUOTA', 'Step 5: v4 restore reports preferences write failure');
+  assertEqual(target.localStorage._dump(), baseline, 'Step 5: failed preferences write rolls back atomically');
+
+  const v3NoPrefs = JSON.stringify({
+    app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
+    categories: ['Food'], merchants: [], expenses: []
+  });
+  assert(target.Store.importBackup(v3NoPrefs).ok, 'Step 5: v3 restore without preferences succeeds');
+  assertEqual(target.Store.getPreferences(), { lastCategory: '', lastMerchant: '', startOnAddExpense: false }, 'Step 5: v3 restore resets preferences to defaults');
+
+  // Corrupt preferences key triggers Data Recovery without losing expenses
+  const t = Store.todayISO();
+  const corruptEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: JSON.stringify([{ id: 'keep-pref-1', date: t, amount: 12, category: 'Food', merchant: '', note: '' }]),
+    expenseApp_merchants_v1: JSON.stringify([]),
+    expenseApp_showMerchants_v1: 'true',
+    expenseApp_accentColor_v1: JSON.stringify('#0866CB'),
+    expenseApp_preferences_v1: JSON.stringify({ lastCategory: '', lastMerchant: '', startOnAddExpense: 'bad' })
+  });
+  assert(corruptEnv.Store.init().code === 'INVALID_STORED_DATA', 'Step 5: corrupt persisted preferences triggers Data Recovery');
+  assert(corruptEnv.Store.resetRecoveryData().ok, 'Step 5: recovery reset fixes invalid preferences key');
+  assert(corruptEnv.Store.getExpenses().length === 1 && corruptEnv.Store.getPreferences().startOnAddExpense === false, 'Step 5: recovery reset preserves expenses and resets preferences');
+}
+
+// Step 6: Learned category rules CRUD, cascades, Backup v4, rollback, and recovery.
+{
+  const { Store, localStorage } = createEnvironment();
+  assert(Store.init().ok, 'Step 6: clean init succeeds');
+  assert(localStorage.getItem('expenseApp_categoryRules_v1') === null, 'Step 6: categoryRules key is lazily omitted until first write');
+  assertEqual(Store.getCategoryRules(), [], 'Step 6: default category rules list is empty');
+
+  assert(Store.setCategoryRule('Starbucks', 'Food & Drink🍔').ok, 'Step 6: setCategoryRule saves rule');
+  assert(Store.setCategoryRule('starbucks', 'Other📦').ok && Store.getCategoryRules().length === 1, 'Step 6: setCategoryRule upserts case-insensitively');
+  assert(Store.getCategoryRules()[0].category === 'Other📦', 'Step 6: updated rule persists new category');
+  assert(Store.setCategoryRule('Bad', Store.RESERVED_CATEGORY).code === 'RESERVED_CATEGORY', 'Step 6: setCategoryRule rejects reserved category');
+  assert(Store.setCategoryRule('Bad', 'NoSuchCat').code === 'VALIDATION', 'Step 6: setCategoryRule rejects unknown category');
+  assert(Store.setCategoryRule('', 'Other📦').code === 'VALIDATION', 'Step 6: setCategoryRule rejects blank merchant');
+
+  // Limit guard (500)
+  const capEnv = createEnvironment({
+    expenseApp_categoryRules_v1: JSON.stringify(Array.from({ length: 500 }, (_, i) => ({
+      merchant: `M${i}`, category: 'Food & Drink🍔'
+    })))
+  });
+  capEnv.Store.init();
+  assert(capEnv.Store.setCategoryRule('M500', 'Food & Drink🍔').code === 'LIMIT', 'Step 6: 501st category rule returns LIMIT');
+
+  // Atomic category & merchant cascades
+  assert(Store.addCategory('RuleCat').ok && Store.addMerchant('RuleShop').ok, 'Step 6: cascade fixtures created');
+  assert(Store.setCategoryRule('RuleShop', 'RuleCat').ok, 'Step 6: rule for RuleShop -> RuleCat created');
+  assert(Store.renameCategory('RuleCat', 'RuleCatNew').ok, 'Step 6: renameCategory succeeds');
+  assert(Store.getCategoryRules().find(r => r.merchant === 'RuleShop').category === 'RuleCatNew', 'Step 6: renameCategory cascades to category rules');
+  assert(Store.renameMerchant('RuleShop', 'RuleShopNew').ok, 'Step 6: renameMerchant succeeds');
+  assert(Store.getCategoryRules().some(r => r.merchant === 'RuleShopNew' && r.category === 'RuleCatNew'), 'Step 6: renameMerchant cascades to category rules');
+  assert(Store.deleteMerchant('RuleShopNew').ok, 'Step 6: deleteMerchant succeeds');
+  assert(!Store.getCategoryRules().some(r => r.merchant === 'RuleShopNew'), 'Step 6: deleteMerchant removes matching rule');
+  assert(Store.setCategoryRule('KeepMerchant', 'RuleCatNew').ok, 'Step 6: second rule added');
+  assert(Store.deleteCategory('RuleCatNew').ok, 'Step 6: deleteCategory succeeds');
+  assert(!Store.getCategoryRules().some(r => r.merchant === 'KeepMerchant'), 'Step 6: deleteCategory removes rules pointing to deleted category');
+
+  // Delete & clear rules
+  assert(Store.deleteCategoryRule('starbucks').deleted === true, 'Step 6: deleteCategoryRule removes matching rule');
+  assert(Store.deleteCategoryRule('starbucks').deleted === false, 'Step 6: deleteCategoryRule is idempotent');
+  Store.setCategoryRule('Alpha', 'Food & Drink🍔');
+  assert(Store.clearCategoryRules().ok && Store.getCategoryRules().length === 0, 'Step 6: clearCategoryRules clears all rules');
+
+  // Backup v4 round-trip, validation, rollback, and v3 reset
+  Store.setCategoryRule('BTS', 'Transportation🚗');
+  const v4Json = Store.exportBackup();
+  const v4Obj = JSON.parse(v4Json);
+  assert(Array.isArray(v4Obj.categoryRules) && v4Obj.categoryRules.length === 1 && v4Obj.categoryRules[0].merchant === 'BTS', 'Step 6: v4 export includes categoryRules');
+
+  const target = createEnvironment();
+  target.Store.init();
+  assert(target.Store.importBackup(v4Json).ok && target.Store.getCategoryRules().length === 1, 'Step 6: v4 backup restores categoryRules');
+  const badResv = { ...v4Obj, categoryRules: [{ merchant: 'BTS', category: '[Removed]' }] };
+  assert(target.Store.importBackup(JSON.stringify(badResv)).code === 'RESERVED_CATEGORY', 'Step 6: v4 import rejects reserved category in rules');
+  const badDup = { ...v4Obj, categoryRules: [
+    { merchant: 'BTS', category: 'Transportation🚗' },
+    { merchant: 'bts', category: 'Other📦' }
+  ] };
+  assert(target.Store.importBackup(JSON.stringify(badDup)).code === 'INVALID_BACKUP', 'Step 6: v4 import rejects duplicate merchant rules');
+
+  const baseline = target.localStorage._dump();
+  target.localStorage._fail('setItem', 'expenseApp_categoryRules_v1', 'QuotaExceededError');
+  const failRules = target.Store.importBackup(v4Json);
+  assert(!failRules.ok && failRules.code === 'STORAGE_QUOTA', 'Step 6: v4 restore reports categoryRules write failure');
+  assertEqual(target.localStorage._dump(), baseline, 'Step 6: failed categoryRules write rolls back atomically');
+
+  const v3NoRules = JSON.stringify({
+    app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
+    categories: ['Food'], merchants: [], expenses: []
+  });
+  assert(target.Store.importBackup(v3NoRules).ok && target.Store.getCategoryRules().length === 0, 'Step 6: v3 restore resets categoryRules to []');
+
+  // Corrupt persisted categoryRules triggers Data Recovery without losing expenses
+  const t = Store.todayISO();
+  const corruptEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: JSON.stringify([{ id: 'keep-rule-1', date: t, amount: 15, category: 'Food', merchant: '', note: '' }]),
+    expenseApp_merchants_v1: JSON.stringify([]),
+    expenseApp_showMerchants_v1: 'true',
+    expenseApp_accentColor_v1: JSON.stringify('#0866CB'),
+    expenseApp_categoryRules_v1: JSON.stringify([{ merchant: 'Dup', category: 'Food' }, { merchant: 'dup', category: 'Food' }])
+  });
+  assert(corruptEnv.Store.init().code === 'INVALID_STORED_DATA', 'Step 6: corrupt persisted categoryRules triggers Data Recovery');
+  assert(corruptEnv.Store.resetRecoveryData().ok, 'Step 6: recovery reset fixes invalid categoryRules key');
+  assert(corruptEnv.Store.getExpenses().length === 1 && corruptEnv.Store.getCategoryRules().length === 0, 'Step 6: recovery reset preserves expenses and resets categoryRules');
+}
+
+// Step 8: Recurring expense presets, month-end clamping, duplicate prevention, cascades, Backup v4, and recovery.
+{
+  const { Store, localStorage } = createEnvironment();
+  assert(Store.init().ok, 'Step 8: clean init succeeds');
+  assert(localStorage.getItem('expenseApp_recurring_v1') === null, 'Step 8: recurring key is lazily omitted until first write');
+  assertEqual(Store.getRecurringPresets(), [], 'Step 8: default recurring list is empty');
+
+  // Schedule calculations: weekly, monthly 31st clamping, yearly leap day clamping
+  assert(Store.advanceRecurringDate('2026-12-28', 'weekly', 28) === '2027-01-04', 'Step 8: weekly advance crosses year boundary');
+  assert(Store.advanceRecurringDate('2026-01-31', 'monthly', 31) === '2026-02-28', 'Step 8: monthly 31st clamps to Feb 28 in non-leap year');
+  assert(Store.advanceRecurringDate('2024-01-31', 'monthly', 31) === '2024-02-29', 'Step 8: monthly 31st clamps to Feb 29 in leap year');
+  assert(Store.advanceRecurringDate('2026-02-28', 'monthly', 31) === '2026-03-31', 'Step 8: monthly anchorDay 31 restores Mar 31 after Feb');
+  assert(Store.advanceRecurringDate('2026-03-31', 'monthly', 31) === '2026-04-30', 'Step 8: monthly anchorDay 31 clamps to Apr 30');
+  assert(Store.advanceRecurringDate('2024-02-29', 'yearly', 29) === '2025-02-28', 'Step 8: yearly Feb 29 clamps to Feb 28 in non-leap year');
+  assert(Store.advanceRecurringDate('2027-02-28', 'yearly', 29) === '2028-02-29', 'Step 8: yearly anchorDay 29 restores Feb 29 in leap year');
+
+  // CRUD, validation, duplicate name, pause/resume
+  const today = Store.todayISO();
+  const rent = Store.addRecurringPreset({
+    name: 'Rent', amount: '12000', category: 'Household🏠', merchant: 'Landlord',
+    note: 'Monthly condo', frequency: 'monthly', nextDueDate: '2026-01-31'
+  });
+  assert(rent.ok && rent.record.anchorDay === 31 && rent.record.paused === false, 'Step 8: addRecurringPreset saves preset with anchorDay');
+  assert(Store.addRecurringPreset({
+    name: 'rent', amount: 100, category: 'Household🏠', frequency: 'monthly', nextDueDate: today
+  }).code === 'CONFLICT', 'Step 8: duplicate recurring name returns CONFLICT');
+  assert(Store.addRecurringPreset({
+    name: 'Bad', amount: 100, category: Store.RESERVED_CATEGORY, frequency: 'monthly', nextDueDate: today
+  }).code === 'VALIDATION', 'Step 8: addRecurringPreset rejects reserved category');
+
+  // Editing non-date field keeps anchorDay 31
+  const upd = Store.updateRecurringPreset(rent.record.id, {
+    name: 'Condo Rent', amount: '12500', category: 'Household🏠', merchant: 'Landlord',
+    note: 'Updated', frequency: 'monthly', nextDueDate: '2026-01-31'
+  });
+  assert(upd.ok && upd.record.anchorDay === 31 && upd.record.amount === 12500, 'Step 8: updateRecurringPreset updates preset and preserves anchorDay');
+
+  // Due list, pause/resume, skip
+  assert(Store.getDueRecurringPresets(today).some(r => r.id === rent.record.id), 'Step 8: overdue preset appears in getDueRecurringPresets');
+  assert(Store.setRecurringPaused(rent.record.id, true).ok, 'Step 8: pause succeeds');
+  assert(!Store.getDueRecurringPresets(today).some(r => r.id === rent.record.id), 'Step 8: paused preset excluded from due list');
+  assert(Store.setRecurringPaused(rent.record.id, false).ok, 'Step 8: resume succeeds');
+  assert(Store.getDueRecurringPresets(today).some(r => r.id === rent.record.id), 'Step 8: resumed preset returns to due list');
+
+  const skipped = Store.skipRecurringPeriod(rent.record.id);
+  assert(skipped.ok && skipped.record.nextDueDate === '2026-02-28', 'Step 8: skipRecurringPeriod advances clamped due date');
+
+  // Atomic recording with adjusted amount & duplicate period prevention
+  const recRes = Store.recordRecurringExpense(rent.record.id, {
+    date: '2026-02-28', amount: '13000.50', category: 'Household🏠', merchant: 'Landlord',
+    note: 'Includes water', expectedDueDate: '2026-02-28'
+  });
+  assert(recRes.ok && recRes.record.amount === 13000.5 && recRes.preset.nextDueDate === '2026-03-31', 'Step 8: recordRecurringExpense saves adjusted amount and restores Mar 31');
+  const dupRec = Store.recordRecurringExpense(rent.record.id, {
+    date: '2026-02-28', amount: '13000.50', category: 'Household🏠', merchant: 'Landlord',
+    note: 'Duplicate retry', expectedDueDate: '2026-02-28'
+  });
+  assert(!dupRec.ok && dupRec.code === 'CONFLICT', 'Step 8: duplicate recurring due period is blocked');
+  assert(Store.getExpenses().length === 1, 'Step 8: duplicate attempt does not create a second expense');
+
+  // Rollback on write failure leaves both expenses and recurring untouched
+  const recBaseline = localStorage._dump();
+  localStorage._fail('setItem', 'expenseApp_recurring_v1', 'QuotaExceededError');
+  const failRec = Store.recordRecurringExpense(rent.record.id, {
+    date: '2026-03-31', amount: '12500', category: 'Household🏠', merchant: 'Landlord',
+    note: '', expectedDueDate: '2026-03-31'
+  });
+  assert(!failRec.ok && failRec.code === 'STORAGE_QUOTA', 'Step 8: recordRecurringExpense reports storage failure');
+  assertEqual(localStorage._dump(), recBaseline, 'Step 8: failed recurring record rolls back expense and preset atomically');
+
+  // Limit guard (100)
+  const capEnv = createEnvironment({
+    expenseApp_recurring_v1: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
+      id: `rec-${i}`, name: `Bill ${i}`, amount: 10, category: 'Utilities💡',
+      merchant: '', note: '', frequency: 'monthly', anchorDay: 1, nextDueDate: today, paused: false, lastRecordedDueDate: ''
+    })))
+  });
+  capEnv.Store.init();
+  assert(capEnv.Store.addRecurringPreset({
+    name: 'Bill 100', amount: 10, category: 'Utilities💡', frequency: 'monthly', nextDueDate: today
+  }).code === 'LIMIT', 'Step 8: 101st recurring preset returns LIMIT');
+
+  // Atomic cascades on category & merchant rename/delete
+  assert(Store.addCategory('RecCat').ok, 'Step 8: temp category created');
+  const bill = Store.addRecurringPreset({
+    name: 'Fiber', amount: 699, category: 'RecCat', merchant: 'Shopee', frequency: 'monthly', nextDueDate: today
+  });
+  assert(bill.ok, 'Step 8: Fiber preset created');
+  assert(Store.renameCategory('RecCat', 'RecCatNew').ok, 'Step 8: renameCategory succeeds');
+  assert(Store.getRecurringPresets().find(r => r.id === bill.record.id).category === 'RecCatNew', 'Step 8: renameCategory cascades to recurring presets');
+  assert(Store.renameMerchant('Shopee', 'ShopeeNet').ok, 'Step 8: renameMerchant succeeds');
+  assert(Store.getRecurringPresets().find(r => r.id === bill.record.id).merchant === 'ShopeeNet', 'Step 8: renameMerchant cascades to recurring presets');
+  assert(Store.deleteMerchant('ShopeeNet').ok, 'Step 8: deleteMerchant succeeds');
+  assert(Store.getRecurringPresets().find(r => r.id === bill.record.id).merchant === '', 'Step 8: deleteMerchant clears recurring merchant');
+  assert(Store.deleteCategory('RecCatNew').ok, 'Step 8: deleteCategory succeeds');
+  assert(Store.getRecurringPresets().find(r => r.id === bill.record.id).category === '', 'Step 8: deleteCategory clears recurring category (never [Removed])');
+
+  // Deleting preset never removes recorded historical expenses
+  const expCount = Store.getExpenses().length;
+  assert(Store.deleteRecurringPreset(rent.record.id).deleted === true, 'Step 8: deleteRecurringPreset deletes preset');
+  assert(Store.deleteRecurringPreset(rent.record.id).deleted === false, 'Step 8: deleteRecurringPreset is idempotent');
+  assert(Store.getExpenses().length === expCount, 'Step 8: deleting recurring preset preserves saved expenses');
+
+  // Backup v4 round-trip, validation, rollback, v3 reset
+  const v4Json = Store.exportBackup();
+  const v4Obj = JSON.parse(v4Json);
+  assert(Array.isArray(v4Obj.recurringPresets) && v4Obj.recurringPresets.length === 1, 'Step 8: v4 export includes recurringPresets');
+  const target = createEnvironment();
+  target.Store.init();
+  assert(target.Store.importBackup(v4Json).ok && target.Store.getRecurringPresets().length === 1, 'Step 8: v4 backup restores recurringPresets');
+  const badFreq = { ...v4Obj, recurringPresets: [{ ...v4Obj.recurringPresets[0], frequency: 'daily' }] };
+  assert(target.Store.importBackup(JSON.stringify(badFreq)).code === 'INVALID_BACKUP', 'Step 8: v4 import rejects unsupported frequency');
+  const badRecCat = { ...v4Obj, recurringPresets: [{ ...v4Obj.recurringPresets[0], category: '[Removed]' }] };
+  assert(target.Store.importBackup(JSON.stringify(badRecCat)).code === 'RESERVED_CATEGORY', 'Step 8: v4 import rejects reserved category in recurringPresets');
+
+  const v4Baseline = target.localStorage._dump();
+  target.localStorage._fail('setItem', 'expenseApp_recurring_v1', 'QuotaExceededError');
+  const failImport = target.Store.importBackup(v4Json);
+  assert(!failImport.ok && failImport.code === 'STORAGE_QUOTA', 'Step 8: v4 restore reports recurring write failure');
+  assertEqual(target.localStorage._dump(), v4Baseline, 'Step 8: failed recurring restore rolls back atomically');
+
+  const v3NoRec = JSON.stringify({
+    app: 'expense-tracker-pwa', version: 3, removedCategoryPolicy: 'virtual-orphan-v1',
+    categories: ['Food'], merchants: [], expenses: []
+  });
+  assert(target.Store.importBackup(v3NoRec).ok && target.Store.getRecurringPresets().length === 0, 'Step 8: v3 restore resets recurringPresets to []');
+
+  // Corrupt persisted recurring key triggers Data Recovery
+  const corruptEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: JSON.stringify([{ id: 'keep-rec-1', date: today, amount: 30, category: 'Food', merchant: '', note: '' }]),
+    expenseApp_merchants_v1: JSON.stringify([]),
+    expenseApp_showMerchants_v1: 'true',
+    expenseApp_accentColor_v1: JSON.stringify('#0866CB'),
+    expenseApp_recurring_v1: JSON.stringify([{ id: 'bad', name: 'Bad', amount: 10, category: 'Food', frequency: 'hourly', anchorDay: 1, nextDueDate: today, paused: false }])
+  });
+  assert(corruptEnv.Store.init().code === 'INVALID_STORED_DATA', 'Step 8: corrupt persisted recurring triggers Data Recovery');
+  assert(corruptEnv.Store.resetRecoveryData().ok, 'Step 8: recovery reset fixes invalid recurring key');
+  assert(corruptEnv.Store.getExpenses().length === 1 && corruptEnv.Store.getRecurringPresets().length === 0, 'Step 8: recovery reset preserves expenses and resets recurring');
+}
+
+// Step 10: Spending Insights and Calendar Month Summary aggregations.
+{
+  const { Store } = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food', 'Utilities', 'Transport', 'constructor']),
+    expenseApp_expenses_v1: JSON.stringify([
+      // Previous month: 2026-11
+      { id: 'p1', date: '2026-11-10', amount: 1000, category: 'Food', merchant: '', note: '' },
+      { id: 'p2', date: '2026-11-12', amount: 2000, category: 'Utilities', merchant: '', note: '' },
+      { id: 'p3', date: '2026-11-15', amount: 100, category: 'Transport', merchant: '', note: '' },
+      // Current month: 2026-12
+      { id: 'c1', date: '2026-12-01', amount: 1600, category: 'Food', merchant: '', note: '' },       // +600 (+60%) -> notable!
+      { id: 'c2', date: '2026-12-01', amount: 150, category: 'Transport', merchant: '', note: '' },    // +50 (+50%) -> <500, NOT notable
+      { id: 'c3', date: '2026-12-05', amount: 2200, category: 'Utilities', merchant: '', note: '' },   // +200 (+10%) -> NOT notable
+      { id: 'c4', date: '2026-12-12', amount: 50, category: 'constructor', merchant: '', note: '' },
+      { id: 'c5', date: '2026-12-20', amount: 300, category: 'Food', merchant: '', note: '' },        // Food total = 1900 (+900, +90%)
+      { id: 'c6', date: '2026-12-25', amount: 700, category: 'Transport', merchant: '', note: '' },   // Transport total = 850 (+750, +750%)
+      // Next month boundary: 2027-01
+      { id: 'n1', date: '2027-01-01', amount: 999, category: 'Food', merchant: '', note: '' }
+    ])
+  });
+  Store.init();
+
+  assert(Store.getPreviousMonthISO('2026-01') === '2025-12', 'Step 10: getPreviousMonthISO crosses year boundary');
+  assert(Store.getPreviousMonthISO('2026-12') === '2026-11', 'Step 10: getPreviousMonthISO steps back within year');
+
+  const ins = Store.getSpendingInsights('2026-12');
+  assert(ins.currency === 'THB' && ins.month === '2026-12' && ins.prevMonth === '2026-11', 'Step 10: insights metadata is explicit');
+  assert(ins.currentTotal === 5000 && ins.prevTotal === 3100 && ins.deltaAmount === 1900, 'Step 10: insights reconciles current, previous, and delta totals');
+  assert(ins.count === 6 && ins.prevCount === 3, 'Step 10: insights excludes Jan 1 boundary expense');
+  assert(ins.categories.some(c => c.category === 'constructor' && c.total === 50), 'Step 10: insights handles prototype-named category safely');
+  assert(ins.categories[0].category === 'Utilities' && ins.categories[0].sharePercent === 44, 'Step 10: insights orders categories by total desc and computes share %');
+  assert(ins.notableChanges.length === 2 && ins.notableChanges[0].category === 'Food' && ins.notableChanges[1].category === 'Transport', 'Step 10: notableChanges applies >=500 AND >=20% threshold');
+  assert(ins.largestExpenses.length === 5 && ins.largestExpenses[0].id === 'c3' && ins.largestExpenses[1].id === 'c1', 'Step 10: largestExpenses returns top 5 sorted desc');
+
+  const emptyIns = Store.getSpendingInsights('2025-05');
+  assert(emptyIns.currentTotal === 0 && emptyIns.prevTotal === 0 && emptyIns.deltaPercent === null && emptyIns.categories.length === 0, 'Step 10: empty month insights handles zero denominators safely');
+
+  const cal = Store.getCalendarMonthSummary('2026-12');
+  assert(cal.monthTotal === 5000 && cal.count === 6 && cal.activeDays === 5, 'Step 10: calendar summary aggregates month total, count, and activeDays');
+  assert(cal.days['2026-12-01'].total === 1750 && cal.days['2026-12-01'].count === 2, 'Step 10: calendar summary sums multiple expenses on same day');
+  assert(cal.days['2027-01-01'] === undefined, 'Step 10: calendar summary respects month boundary');
+  assert(Store.getCalendarMonthSummary('2025-05').activeDays === 0, 'Step 10: empty calendar month returns 0 activeDays');
 }
 
 console.log('\n-----------------------------------');

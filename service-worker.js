@@ -1,11 +1,15 @@
 // App release and cache revision are independent; increment the cache revision when app-shell assets or SW behavior change.
 const CACHE_PREFIX = 'expense-tracker-';
-const CACHE_NAME = 'expense-tracker-v28';
+const CACHE_NAME = 'expense-tracker-v42';
 const CORE_SHELL = [
   './',
   './index.html',
   './css/style.css',
   './js/store.js',
+  './js/calc.js',
+  './js/rules.js',
+  './js/nlp.js',
+  './js/slip-ocr.js',
   './js/app.js',
   './js/sw-register.js',
   './manifest.json'

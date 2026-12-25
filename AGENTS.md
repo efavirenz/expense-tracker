@@ -25,13 +25,19 @@ Currency: THB. Target: mobile Safari (iPhone home screen install).
 expense_tracker/
 ├── index.html            # App shell, meta tags, script loader
 ├── manifest.json         # PWA manifest (standalone, icons, theme)
-├── service-worker.js     # Offline cache (key: expense-tracker-v28)
+├── service-worker.js     # Offline cache (key: expense-tracker-v42)
 ├── css/
 │   └── style.css         # Mobile-first styles, CSS variables, BEM-ish
 ├── js/
 │   ├── store.js          # Data layer (IIFE). CRUD, search, CSV, backup/restore
+│   ├── calc.js           # Decimal-safe arithmetic evaluator & keypad helper (IIFE)
+│   ├── rules.js          # Deterministic local category suggestion engine (IIFE)
+│   ├── nlp.js            # Deterministic Thai/English quick-entry parser (IIFE)
+│   ├── slip-ocr.js       # Local bank slip validation, downscaling & OCR (IIFE)
 │   ├── app.js            # SPA router, view renderers, event delegation
 │   └── sw-register.js    # SW registration + update toast
+├── vendor/
+│   └── tesseract/        # Self-hosted tesseract.js v5 + tessdata_fast (Apache 2.0, lazy-loaded)
 ├── icons/
 │   ├── icon-192.png
 │   ├── icon-512.png
@@ -39,6 +45,10 @@ expense_tracker/
 │   └── icon-maskable-512.png
 ├── test/
 │   ├── test-store.js     # Zero-dep unit tests for Store module
+│   ├── test-calc.js      # Zero-dep unit tests for AmountCalc module
+│   ├── test-rules.js     # Zero-dep unit tests for CategoryRules module
+│   ├── test-nlp.js       # Zero-dep unit tests for ExpenseParser module
+│   ├── test-slip-ocr.js  # Zero-dep unit tests for SlipOCR & Thai slip parser
 │   ├── test-router.js    # Zero-dep router & UI behavior tests
 │   └── test-sw.js        # Zero-dep Service Worker install/activate tests
 ├── _NoGit/               # Local untracked files
@@ -63,23 +73,29 @@ Run unit tests:
 
 ```bash
 node test/test-store.js
+node test/test-calc.js
+node test/test-rules.js
+node test/test-nlp.js
+node test/test-slip-ocr.js
 node test/test-router.js
 node test/test-sw.js
 ```
 
 ## Architecture Rules
 
-1. **Zero dependencies** — no npm, no CDN, no external libs. Keep it that way.
-2. **IIFE modules** — `store.js` exposes `Store`, `app.js` exposes router + UI.
+1. **Zero dependencies** — no npm, no CDN, no external runtime libs. Single approved self-hosted exception: `vendor/tesseract/` (`tesseract.js` v5 + `tessdata_fast` `tha`/`eng`, Apache 2.0, lazy-loaded outside `CORE_SHELL` for local-only bank slip OCR).
+2. **IIFE modules** — `store.js` exposes `Store`, `calc.js` exposes `AmountCalc`,
+   `rules.js` exposes `CategoryRules`, `nlp.js` exposes `ExpenseParser`,
+   `slip-ocr.js` exposes `SlipOCR`, and `app.js` exposes router + UI.
    Do not convert to ES modules unless explicitly asked.
-3. **Load order matters** — `index.html` loads: `store.js` → `app.js` → `sw-register.js`.
+3. **Load order matters** — `index.html` loads: `store.js` → `calc.js` → `rules.js` → `nlp.js` → `slip-ocr.js` → `app.js` → `sw-register.js`.
 4. **Event delegation** — single click listener on `#app` using `data-action` attributes.
    Add new actions via `data-action="yourAction"`, not new event listeners.
 5. **Return structured results** — Store mutations return `{ ok: true }` or
    `{ ok: false, code, error }` (canonical codes: `VALIDATION`, `NOT_FOUND`,
    `CONFLICT`, `LIMIT`, `RESERVED_CATEGORY`, `BACKUP_TOO_LARGE`, `BACKUP_LIMIT`,
    `INVALID_BACKUP`, `INVALID_JSON`, `INVALID_CATEGORY`, `INVALID_EXPENSE`,
-   `INVALID_MERCHANT`, `UNKNOWN_CATEGORY`, `STORAGE_QUOTA`, `STORAGE_ACCESS`,
+   `INVALID_MERCHANT`, `INVALID_FAVORITE`, `UNKNOWN_CATEGORY`, `STORAGE_QUOTA`, `STORAGE_ACCESS`,
    `SERIALIZATION_ERROR`, `INVALID_DATA`, `INVALID_DATA_SHAPE`,
    `INVALID_STORED_DATA`, `RECOVERY_REQUIRED`, `ROLLBACK_FAILED`,
    `MIGRATION_FAILED`, `NO_SNAPSHOT`, `NO_RECOVERY`). `deleteExpense` returns
@@ -98,25 +114,32 @@ node test/test-sw.js
 10. **Virtual `[Removed]` category** — this is a fallback for existing orphan expenses.
     Never persist it in the active category list or allow new expense assignments.
 11. **THB amount precision** — accept finite positive amounts with at most two decimal
-    places; reject excess precision rather than silently rounding user input.
-12. **Backup compatibility** — export schema version 3 (5 MB UTF-8 byte cap);
-    continue supporting version 1 and 2 imports through explicit legacy
-    migration. Preserve virtual orphan expenses using the v3
-    `removedCategoryPolicy` marker and single-use `removedExpenseIds` list,
-    and enforce case-insensitive reserved-category checks.
+    places; reject excess precision on plain direct numeric input rather than
+    silently rounding. Arithmetic expressions evaluated by `AmountCalc` truncate
+    final results with more than two decimal places toward zero (no rounding
+    up/down) in both live preview and on save while keeping intermediate math exact.
+12. **Backup compatibility** — export schema version 4 (5 MB UTF-8 byte cap,
+    includes optional `favorites`, `preferences`, `categoryRules`, and `recurringPresets`); continue supporting version 1, 2, and 3
+    imports through explicit legacy migration. Preserve virtual orphan expenses
+    using the v3/v4 `removedCategoryPolicy` marker and single-use
+    `removedExpenseIds` list, and enforce case-insensitive reserved-category checks.
 13. **Router history** — keep the in-memory screen stack synchronized with History API
     `pushState` / `replaceState` using session-scoped entry indices and handle
     `popstate` for Browser Back/Forward. Sanitize restored route params and
     never call `history.back()`/`history.go()` into unverified prior entries.
-14. **Test coverage** — run `node test/test-store.js`, `node test/test-router.js`,
-    and `node test/test-sw.js` after changes. Suites cover fault-injected
-    restore rollback, storage recovery, two-phase transactions, double-submit
-    locks, stale restored stacks, and Service Worker shell caching.
+14. **Test coverage** — run all 7 zero-dependency test suites (`node test/test-store.js`,
+    `node test/test-calc.js`, `node test/test-rules.js`, `node test/test-nlp.js`,
+    `node test/test-slip-ocr.js`, `node test/test-router.js`, and `node test/test-sw.js`)
+    after changes. Suites cover fault-injected restore rollback, storage recovery,
+    two-phase transactions, double-submit locks, stale restored stacks, calculator
+    truncation, category rule suggestions, Thai/English NL parsing, local Thai bank
+    slip OCR parsing, recurring presets, insights/calendar, privacy/no-auto-save
+    invariants, and Service Worker shell caching.
 
 ## Release and PWA Conventions
 
-- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v11.7`).
-- The Service Worker cache revision is independent (`expense-tracker-v28`).
+- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v13.0`).
+- The Service Worker cache revision is independent (`expense-tracker-v42`).
   Increment it whenever an app-shell asset or Service Worker caching behavior changes.
 - Cache cleanup and Force Update must remain scoped to the `expense-tracker-` cache
   namespace and this app's Service Worker registration; do not clear origin-wide caches
@@ -127,7 +150,9 @@ node test/test-sw.js
   Cache matching is exact by default. Revalidation and cache writes must
   be tied to the fetch event lifetime with `event.waitUntil()`.
 - Keep `CORE_SHELL` / `OPTIONAL_SHELL` / `APP_SHELL` synchronized with added,
-  removed, or renamed assets (including dedicated maskable icons).
+  removed, or renamed assets (including dedicated maskable icons). Keep
+  `vendor/tesseract/` intentionally outside `CORE_SHELL` so it is lazy-loaded
+  on demand and cached via Stale-While-Revalidate.
 
 ## Styling Conventions
 
@@ -167,8 +192,11 @@ node test/test-sw.js
 - Do not store sensitive data in `localStorage` — this is a local-only app.
 - Do not break offline functionality — test with DevTools Network → Offline.
 - Do not weaken `script-src 'self'`; review CSP and runtime style changes together.
-- Current CSP: `default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'none';`. Validate runtime theme custom-property updates and UI flows if changing it. (`frame-ancestors` requires HTTP headers unavailable on GitHub Pages.)
+- Current CSP: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' data: blob:; style-src 'self'; style-src-attr 'none'; img-src 'self' data: blob:; base-uri 'none'; object-src 'none'; form-action 'none';`. Validate runtime theme custom-property updates and UI flows if changing it. (`frame-ancestors` requires HTTP headers unavailable on GitHub Pages.)
 - Do not overwrite malformed stored data or reset it without first offering a raw
   recovery export and an explicit user action.
 - Do not implement Browser History changes without testing Back, Forward, Home,
   `replaceTop`, `popToView`, and nested routes.
+- Do not log bank slip images or raw OCR text to the console, and never auto-save
+  OCR, natural-language quick-entry, favorite, or recurring prefilled forms
+  without an explicit user Save tap.

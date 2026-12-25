@@ -4,6 +4,10 @@ const path = require('path');
 const vm = require('vm');
 
 const storeCode = fs.readFileSync(path.join(__dirname, '../js/store.js'), 'utf8');
+const calcCode = fs.readFileSync(path.join(__dirname, '../js/calc.js'), 'utf8');
+const rulesCode = fs.readFileSync(path.join(__dirname, '../js/rules.js'), 'utf8');
+const nlpCode = fs.readFileSync(path.join(__dirname, '../js/nlp.js'), 'utf8');
+const slipCode = fs.readFileSync(path.join(__dirname, '../js/slip-ocr.js'), 'utf8');
 const appCode = fs.readFileSync(path.join(__dirname, '../js/app.js'), 'utf8');
 
 let totalTests = 0;
@@ -162,7 +166,7 @@ function createHarness(options = {}) {
       if (!keep.has(k)) elements.delete(k);
     }
     const html = appEl._innerHTML;
-    const idRe = /<(input|select|textarea|button|div|form|ul)\b[^>]*\bid="([^"]+)"[^>]*>/g;
+    const idRe = /<(input|select|textarea|button|div|form|ul|img|progress)\b[^>]*\bid="([^"]+)"[^>]*>/g;
     let match;
     while ((match = idRe.exec(html)) !== null) {
       const tag = match[1];
@@ -176,7 +180,17 @@ function createHarness(options = {}) {
       if (maxMatch) el.setAttribute('max', maxMatch[1]);
       if (/\bdisabled\b/.test(fullTag)) el.disabled = true;
       if (/\bhidden\b/.test(fullTag)) el.hidden = true;
+      if (/\bchecked\b/.test(fullTag)) el.checked = true;
       elements.set(id, el);
+    }
+    // Sync pre-selected <option selected> value onto select elements
+    const selectRe = /<select\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g;
+    let sm;
+    while ((sm = selectRe.exec(html)) !== null) {
+      const selEl = elements.get(sm[1]);
+      if (!selEl) continue;
+      const optMatch = sm[2].match(/<option\b[^>]*\bvalue="([^"]*)"[^>]*\bselected\b[^>]*>/);
+      if (optMatch) selEl.value = optMatch[1];
     }
     // Capture buttons inside form for createSubmitGuard
     const btnRe = /<button\b([^>]*)>/g;
@@ -190,7 +204,7 @@ function createHarness(options = {}) {
     }
     const formEl = elements.get('expenseForm') || elements.get('catAddForm') || elements.get('catRenameForm') ||
       elements.get('merchAddForm') || elements.get('merchRenameForm') || elements.get('expenseEditForm') ||
-      elements.get('changeColorForm');
+      elements.get('changeColorForm') || elements.get('favoriteForm') || elements.get('recurringForm');
     if (formEl) {
       formEl.querySelectorAll = (sel) => sel === 'button' ? formButtons : [];
     }
@@ -297,6 +311,8 @@ function createHarness(options = {}) {
     Map,
     String,
     Number,
+    BigInt,
+    RegExp,
     parseFloat,
     parseInt,
     isNaN,
@@ -313,6 +329,14 @@ function createHarness(options = {}) {
   vm.createContext(context);
   const Store = vm.runInContext(`${storeCode}; Store;`, context);
   context.Store = Store;
+  const AmountCalc = vm.runInContext(`${calcCode}; AmountCalc;`, context);
+  context.AmountCalc = AmountCalc;
+  const CategoryRules = vm.runInContext(`${rulesCode}; CategoryRules;`, context);
+  context.CategoryRules = CategoryRules;
+  const ExpenseParser = vm.runInContext(`${nlpCode}; ExpenseParser;`, context);
+  context.ExpenseParser = ExpenseParser;
+  const SlipOCR = vm.runInContext(`${slipCode}; SlipOCR;`, context);
+  context.SlipOCR = SlipOCR;
   vm.runInContext(appCode, context);
 
   const clickAction = (action, dataset = {}) => {
@@ -324,6 +348,7 @@ function createHarness(options = {}) {
 
   return {
     Store,
+    SlipOCR,
     window,
     document,
     history,
@@ -585,7 +610,662 @@ console.log('--- Running Router & UI Tests ---');
   h.clearTimers();
 }
 
-console.log('\n-----------------------------------');
-console.log(`Router Test Results: ${passedTests}/${totalTests} passed, ${failedTests} failed.`);
-if (failedTests > 0) process.exit(1);
-console.log('All router assertions PASSED successfully.');
+// 14. Step 1: Redesigned Home CTA and Add Expense keypad, quick date, chips, details, and error retention
+{
+  const h = createHarness();
+  assert(h.appEl.innerHTML.includes('class="btn btn--primary home-add-cta"'), 'Step 1: Home renders prominent Add Expense CTA');
+  h.clickAction('nav', { view: 'addExpense' });
+  assert(h.titleEl.textContent === 'Add Expense', 'Step 1: Add Expense screen opens from Home');
+  assert(h.appEl.innerHTML.includes('id="amountNumpad"'), 'Step 1: Add Expense renders in-app numeric keypad');
+  assert(h.appEl.innerHTML.includes('id="moreDetails"') && h.appEl.innerHTML.includes('<details'), 'Step 1: Optional fields are placed inside collapsible More details');
+  assert(h.getEl('expAmountClear').hidden === true, 'Step 1: Clear amount button is hidden when amount is empty');
+
+  // Keypad input: leading zero replacement, decimal guard, 2-decimal cap, backspace, clear
+  h.clickAction('keypadKey', { key: '0' });
+  h.clickAction('keypadKey', { key: '5' });
+  h.clickAction('keypadKey', { key: '.' });
+  h.clickAction('keypadKey', { key: '.' });
+  h.clickAction('keypadKey', { key: '2' });
+  h.clickAction('keypadKey', { key: '5' });
+  h.clickAction('keypadKey', { key: '9' });
+  assert(h.getEl('expAmount').value === '5.25', 'Step 1: Keypad enforces leading-zero, single-decimal, and 2-decimal rules');
+  assert(h.getEl('expAmountClear').hidden === false, 'Step 1: Clear amount button becomes visible when amount is non-empty');
+
+  h.clickAction('keypadKey', { key: 'backspace' });
+  assert(h.getEl('expAmount').value === '5.2', 'Step 1: Keypad backspace removes last digit');
+
+  h.clickAction('clearAmount');
+  assert(h.getEl('expAmount').value === '', 'Step 1: Clear action empties amount');
+  assert(h.getEl('expAmountClear').hidden === true, 'Step 1: Clear button hides again after clearing');
+
+  h.clickAction('keypadKey', { key: '.' });
+  h.clickAction('keypadKey', { key: '7' });
+  h.clickAction('keypadKey', { key: '5' });
+  assert(h.getEl('expAmount').value === '0.75', 'Step 1: Starting with decimal prefixes leading zero');
+
+  // Quick date selection
+  const today = h.Store.todayISO();
+  const [ty, tm, td] = today.split('-').map(Number);
+  const yDate = new Date(ty, tm - 1, td - 1);
+  const yesterday = `${yDate.getFullYear()}-${String(yDate.getMonth() + 1).padStart(2, '0')}-${String(yDate.getDate()).padStart(2, '0')}`;
+  h.clickAction('setAddDate', { date: yesterday });
+  assert(h.getEl('expDate').value === yesterday, 'Step 1: Yesterday quick pill updates date');
+  h.clickAction('setAddDate', { date: 'not-a-date' });
+  assert(h.getEl('expDate').value === yesterday, 'Step 1: Invalid quick date is ignored');
+
+  // Validation error preserves entered values
+  h.getEl('expCategory').value = '';
+  h.getEl('expNote').value = 'Morning snack';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  assert(h.getEl('formError').hidden === false, 'Step 1: Missing category shows inline form error');
+  assert(h.getEl('expAmount').value === '0.75' && h.getEl('expNote').value === 'Morning snack', 'Step 1: Validation error preserves valid input');
+
+  // Quick category chip selects without auto-saving (5B)
+  h.clickAction('selectCategory', { category: '7-11🏪' });
+  assert(h.getEl('expCategory').value === '7-11🏪', 'Step 1: Quick category chip updates selected category');
+  assert(h.getEl('formError').hidden === true, 'Step 1: Selecting a category clears previous form error');
+  assert(h.Store.getExpenses().length === 0, 'Step 1: Tapping a category chip does not auto-save');
+
+  // Explicit Save creates expense
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  const saved = h.Store.getExpenses();
+  assert(saved.length === 1 && saved[0].amount === 0.75 && saved[0].category === '7-11🏪' && saved[0].date === yesterday && saved[0].note === 'Morning snack', 'Step 1: Explicit Save persists redesigned Add Expense record');
+  h.clearTimers();
+}
+
+// 15. Step 2: Quick Favorites strip, applyFavorite (no auto-save), reorder, history suggestions, deleted category warning, delete safety
+{
+  const h = createHarness();
+  assert(h.appEl.innerHTML.includes('data-view="favoritesManage"'), 'Step 2: Home shows Quick Favorites menu item');
+  h.clickAction('nav', { view: 'addExpense' });
+  assert(h.appEl.innerHTML.includes('+ Add your first favorite'), 'Step 2: Add Expense shows empty favorites action when none exist');
+
+  // Create two favorites through favoriteForm
+  h.clickAction('nav', { view: 'favoriteForm' });
+  assert(h.titleEl.textContent === 'New Favorite', 'Step 2: New Favorite form opens');
+  h.getEl('favName').value = 'Coffee';
+  h.getEl('favAmount').value = '65';
+  h.getEl('favCategory').value = 'Food & Drink🍔';
+  h.getEl('favMerchant').value = 'Shopee';
+  h.getEl('favNote').value = 'Latte';
+  h.getEl('favoriteForm').dispatchEvent({ type: 'submit' });
+  assert(h.Store.getFavorites().length === 1, 'Step 2: favoriteForm creates preset');
+  assert(h.titleEl.textContent === 'Add Expense', 'Step 2: saving favorite returns to Add Expense');
+  assert(h.appEl.innerHTML.includes('data-action="applyFavorite"'), 'Step 2: saved favorite renders in Add Expense strip');
+
+  const coffeeId = h.Store.getFavorites()[0].id;
+  const anyAmtRes = h.Store.addFavorite({ name: 'BTS', amount: '', category: 'Transportation🚗', merchant: '', note: '' });
+  assert(anyAmtRes.ok, 'Step 2: amount-less favorite fixture added');
+
+  // Applying a favorite populates form without auto-saving (5B)
+  h.clickAction('applyFavorite', { id: coffeeId });
+  assert(h.getEl('expAmount').value === '65' && h.getEl('expCategory').value === 'Food & Drink🍔' && h.getEl('expMerchant').value === 'Shopee' && h.getEl('expNote').value === 'Latte', 'Step 2: applyFavorite populates amount, category, merchant, and note');
+  assert(h.Store.getExpenses().length === 0, 'Step 2: applyFavorite never auto-saves');
+
+  // Applying an amount-less favorite clears stale amount from previous favorite
+  h.clickAction('applyFavorite', { id: anyAmtRes.record.id });
+  assert(h.getEl('expAmount').value === '' && h.getEl('expCategory').value === 'Transportation🚗' && h.getEl('expMerchant').value === '' && h.getEl('expNote').value === '', 'Step 2: amount-less favorite clears previous stale fields');
+
+  // Reorder favorites on favoritesManage
+  h.clickAction('nav', { view: 'favoritesManage' });
+  assert(h.titleEl.textContent === 'Quick Favorites', 'Step 2: Quick Favorites management screen opens');
+  h.clickAction('moveFavorite', { id: anyAmtRes.record.id, dir: 'up' });
+  assert(h.Store.getFavorites()[0].name === 'BTS', 'Step 2: moveFavorite reorders favorites and persists');
+
+  // History-suggested favorite 1-tap add
+  const today = h.Store.todayISO();
+  for (let i = 0; i < 3; i++) {
+    h.Store.addExpense({ date: today, amount: 45, category: '7-11🏪', merchant: '7-11' });
+  }
+  h.clickAction('nav', { view: 'favoritesManage' });
+  assert(h.appEl.innerHTML.includes('Suggested from your history') && h.appEl.innerHTML.includes('data-action="addSuggestedFavorite"'), 'Step 2: Manage screen displays history-suggested favorites');
+  h.clickAction('addSuggestedFavorite', { name: '7-11', amount: '45', category: '7-11🏪', merchant: '7-11' });
+  assert(h.Store.getFavorites().some(f => f.name === '7-11' && f.amount === 45), 'Step 2: addSuggestedFavorite saves suggested preset');
+
+  // Deleted category shows warning on apply and never breaks form
+  h.Store.addCategory('TempCat');
+  const tempFav = h.Store.addFavorite({ name: 'TempPreset', amount: 30, category: 'TempCat', note: 'keep note' });
+  h.Store.deleteCategory('TempCat');
+  h.clickAction('nav', { view: 'addExpense' });
+  assert(h.appEl.innerHTML.includes('Pick category'), 'Step 2: favorite with deleted category shows Pick category warning');
+  h.clickAction('applyFavorite', { id: tempFav.record.id });
+  assert(h.getEl('expCategory').value === '' && h.getEl('expAmount').value === '30' && h.getEl('expNote').value === 'keep note', 'Step 2: applying favorite with deleted category clears category while keeping amount and note');
+  assert(h.toastEl.textContent.includes('Choose a category'), 'Step 2: applying broken-category favorite shows guidance toast');
+
+  // Deleting a favorite leaves saved expenses intact
+  const expBefore = h.Store.getExpenses().length;
+  h.Store.deleteFavorite(coffeeId);
+  assert(h.Store.getExpenses().length === expBefore, 'Step 2: deleting favorite never deletes saved expenses');
+  h.clearTimers();
+}
+
+// 16. Step 3: Add Expense displays frequent categories ranked from history while keeping full alphabetical select
+{
+  const h = createHarness();
+  const today = h.Store.todayISO();
+  for (let i = 0; i < 4; i++) {
+    h.Store.addExpense({ date: today, amount: 100, category: 'Utilities💡' });
+  }
+  for (let i = 0; i < 2; i++) {
+    h.Store.addExpense({ date: today, amount: 200, category: 'Travel✈️' });
+  }
+  h.clickAction('nav', { view: 'addExpense' });
+  const chipsHtml = h.appEl.innerHTML.slice(
+    h.appEl.innerHTML.indexOf('class="cat-chips"'),
+    h.appEl.innerHTML.indexOf('id="expCategory"')
+  );
+  const idxUtil = chipsHtml.indexOf('data-category="Utilities💡"');
+  const idxTravel = chipsHtml.indexOf('data-category="Travel✈️"');
+  const idx711 = chipsHtml.indexOf('data-category="7-11🏪"');
+  assert(idxUtil !== -1 && idxTravel !== -1 && idxUtil < idxTravel && idxTravel < idx711, 'Step 3: frequent categories Utilities and Travel appear ahead of alphabetical fallback chips');
+
+  // Full alphabetical select still contains all categories including first alphabetical entry before Utilities
+  const selectHtml = h.appEl.innerHTML.slice(h.appEl.innerHTML.indexOf('id="expCategory"'));
+  assert(selectHtml.indexOf('value="7-11🏪"') < selectHtml.indexOf('value="Utilities💡"'), 'Step 3: full category dropdown preserves alphabetical configured order');
+
+  // Deleting a frequent category removes it and never surfaces [Removed] in chips
+  h.Store.deleteCategory('Utilities💡');
+  h.clickAction('nav', { view: 'addExpense' });
+  const chipsAfterDel = h.appEl.innerHTML.slice(
+    h.appEl.innerHTML.indexOf('class="cat-chips"'),
+    h.appEl.innerHTML.indexOf('id="expCategory"')
+  );
+  assert(!chipsAfterDel.includes('Utilities💡') && !chipsAfterDel.includes('[Removed]'), 'Step 3: deleted frequent category and [Removed] never appear in quick chips');
+  h.clearTimers();
+}
+
+// 17. Step 4: Calculator keypad preview, = apply, direct expression submit, rejections, and Edit Expense expressions
+{
+  const h = createHarness();
+  h.clickAction('nav', { view: 'addExpense' });
+  assert(h.appEl.innerHTML.includes('data-key="+"') && h.appEl.innerHTML.includes('data-key="-"') && h.appEl.innerHTML.includes('data-key="*"') && h.appEl.innerHTML.includes('data-key="/"'), 'Step 4: keypad renders +, -, *, / operator keys');
+
+  for (const k of ['1', '2', '0', '+', '3', '5']) {
+    h.clickAction('keypadKey', { key: k });
+  }
+  assert(h.getEl('expAmount').value === '120+35', 'Step 4: keypad builds expression string');
+  assert(h.getEl('expAmountPreview').hidden === false && h.getEl('expAmountPreview').textContent.includes('155.00'), 'Step 4: live preview displays calculated THB total');
+  assert(h.getEl('expAmountEval').hidden === false, 'Step 4: apply = button appears for valid expression');
+
+  h.clickAction('keypadKey', { key: '=' });
+  assert(h.getEl('expAmount').value === '155', 'Step 4: tapping = resolves expression in place');
+  assert(h.getEl('expAmountPreview').hidden === true && h.getEl('expAmountEval').hidden === true, 'Step 4: preview and = hide after resolving');
+
+  // Submitting expression directly persists only final numeric THB amount
+  h.getEl('expAmount').value = '2 * 79';
+  h.getEl('expCategory').value = 'Food & Drink🍔';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  const saved = h.Store.getExpenses();
+  assert(saved.length === 1 && saved[0].amount === 158, 'Step 4: submitting expression saves evaluated numeric amount (158)');
+
+  // Invalid expressions block save without clearing input
+  h.clickAction('nav', { view: 'addExpense' });
+  h.getEl('expCategory').value = 'Food & Drink🍔';
+  for (const badExpr of ['100 / 0', '50 - 100']) {
+    h.getEl('expAmount').value = badExpr;
+    h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+    assert(h.getEl('formError').hidden === false && h.getEl('expAmount').value === badExpr, `Step 4: invalid expression "${badExpr}" blocks save and keeps input`);
+  }
+  assert(h.Store.getExpenses().length === 1, 'Step 4: invalid expressions never create expense records');
+
+  // Repeating/excess-decimal expressions truncate to 2 decimal places (no rounding)
+  h.getEl('expAmount').value = '';
+  for (const k of ['1', '0', '0', '/', '3']) {
+    h.clickAction('keypadKey', { key: k });
+  }
+  assert(h.getEl('expAmountPreview').hidden === false && h.getEl('expAmountPreview').textContent.includes('33.33') && !h.getEl('expAmountPreview').classList.contains('amount-preview--error'), 'Step 4: 100÷3 shows truncated live preview = ฿33.33 without error');
+  assert(h.getEl('expAmountEval').hidden === false, 'Step 4: apply = button appears for 100÷3');
+  h.clickAction('keypadKey', { key: '=' });
+  assert(h.getEl('expAmount').value === '33.33', 'Step 4: tapping = applies truncated 33.33');
+
+  h.getEl('expAmount').value = '2 / 3';
+  h.getEl('expCategory').value = 'Food & Drink🍔';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  assert(h.Store.getExpenses().length === 2 && h.Store.getExpenses()[1].amount === 0.66, 'Step 4: submitting 2 / 3 saves truncated 0.66 without rounding up to 0.67');
+
+  // Edit Expense accepts arithmetic expressions and saves final numeric value
+  h.clickAction('nav', { view: 'expenseEdit', id: saved[0].id });
+  h.getEl('editCategory').value = 'Food & Drink🍔';
+  h.getEl('editAmount').value = '100 + 25.50';
+  h.getEl('editAmount').dispatchEvent({ type: 'input' });
+  assert(h.getEl('editAmountPreview').hidden === false && h.getEl('editAmountPreview').textContent.includes('125.50'), 'Step 4: Edit Expense shows live expression preview');
+  h.getEl('expenseEditForm').dispatchEvent({ type: 'submit' });
+  assert(h.Store.getExpenses()[0].amount === 125.5, 'Step 4: Edit Expense saves evaluated numeric amount');
+  h.clearTimers();
+}
+
+// 18. Step 5: Undo toast, mutation safety, Save & Add Another, remembered category, double-tap guard, failed save, and startOnAddExpense
+{
+  const findUndoBtn = (toastEl) => (toastEl.children || []).find(c => c && c.id === 'toastUndoBtn') || null;
+  const h = createHarness();
+
+  // Normal Save shows Undo toast and updates lastCategory
+  h.clickAction('nav', { view: 'addExpense' });
+  h.getEl('expAmount').value = '55';
+  h.getEl('expCategory').value = 'Food & Drink🍔';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  assert(h.titleEl.textContent === 'Expenses', 'Step 5: normal Save returns Home');
+  assert(h.Store.getExpenses().length === 1, 'Step 5: normal Save creates expense');
+  assert(h.Store.getPreferences().lastCategory === 'Food & Drink🍔', 'Step 5: normal Save remembers lastCategory');
+  const undoBtn1 = findUndoBtn(h.toastEl);
+  assert(Boolean(undoBtn1), 'Step 5: normal Save displays Undo button in toast');
+
+  // Clicking Undo removes the exact saved expense
+  undoBtn1.click();
+  assert(h.Store.getExpenses().length === 0, 'Step 5: Undo deletes the just-saved expense');
+  assert(h.toastEl.textContent.includes('undone'), 'Step 5: Undo confirms reversal');
+
+  // Undo refuses to delete if another mutation occurred in between
+  h.clickAction('nav', { view: 'addExpense' });
+  h.getEl('expAmount').value = '100';
+  h.getEl('expCategory').value = 'Transportation🚗';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  const undoBtnStale = findUndoBtn(h.toastEl);
+  assert(Boolean(undoBtnStale), 'Step 5: stale Undo fixture displays Undo button');
+  h.Store.addExpense({ date: h.Store.todayISO(), amount: 25, category: '7-11🏪' });
+  undoBtnStale.click();
+  assert(h.Store.getExpenses().length === 2, 'Step 5: stale Undo refuses to delete when another mutation occurred');
+  assert(h.toastEl.textContent.includes('Undo unavailable'), 'Step 5: stale Undo shows unavailable message');
+
+  // Remembered lastCategory pre-selects on Add Expense without overriding manual choice
+  h.clickAction('nav', { view: 'addExpense' });
+  assert(h.getEl('expCategory').value === 'Transportation🚗', 'Step 5: Add Expense pre-selects remembered lastCategory');
+  h.clickAction('selectCategory', { category: 'Utilities💡' });
+  assert(h.getEl('expCategory').value === 'Utilities💡', 'Step 5: manual category selection overrides remembered default');
+
+  // Save & Add Another clears amount/note/merchant, retains date/category, and prevents double-tap
+  const countBefore = h.Store.getExpenses().length;
+  h.getEl('expAmount').value = '80';
+  h.getEl('expMerchant').value = 'Shopee';
+  h.getEl('expNote').value = 'Electric bill';
+  const savedDate = h.getEl('expDate').value;
+  h.getEl('addSaveAnotherBtn').click();
+  h.getEl('addSaveAnotherBtn').click();
+  // Lock unlocks synchronously after completion, so first click saves and second fails validation (empty amount)
+  assert(h.Store.getExpenses().length === countBefore + 1, 'Step 5: Save & Add Another rapid double-tap creates only one expense');
+  assert(h.titleEl.textContent === 'Add Expense', 'Step 5: Save & Add Another stays on Add Expense');
+  assert(h.getEl('expAmount').value === '' && h.getEl('expNote').value === '' && h.getEl('expMerchant').value === '', 'Step 5: Save & Add Another clears amount, note, and merchant');
+  assert(h.getEl('expDate').value === savedDate && h.getEl('expCategory').value === 'Utilities💡', 'Step 5: Save & Add Another retains date and category');
+  assert(Boolean(findUndoBtn(h.toastEl)), 'Step 5: Save & Add Another shows Undo toast');
+
+  // Failed save preserves all entered inputs
+  h.getEl('expAmount').value = '0';
+  h.getEl('expNote').value = 'Keep me';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  assert(h.getEl('formError').hidden === false && h.getEl('expAmount').value === '0' && h.getEl('expNote').value === 'Keep me', 'Step 5: failed save preserves entered inputs');
+
+  // Home toggle persists startOnAddExpense and fresh launch opens straight on Add Expense with Home underneath
+  h.homeBtn.click();
+  const startToggle = h.getEl('toggleStartOnAdd');
+  assert(Boolean(startToggle), 'Step 5: Home renders Open app on Add Expense toggle');
+  startToggle.checked = true;
+  startToggle.dispatchEvent({ type: 'change' });
+  assert(h.Store.getPreferences().startOnAddExpense === true, 'Step 5: toggling Start-on-Add persists preference');
+
+  const hLaunch = createHarness({
+    initialStorage: {
+      expenseApp_preferences_v1: JSON.stringify({ lastCategory: '', lastMerchant: '', startOnAddExpense: true })
+    }
+  });
+  assert(hLaunch.titleEl.textContent === 'Add Expense', 'Step 5: fresh launch with startOnAddExpense opens on Add Expense');
+  hLaunch.backBtn.click();
+  assert(hLaunch.titleEl.textContent === 'Expenses', 'Step 5: Back from start-on-Add returns safely to Home');
+
+  h.clearTimers();
+  hLaunch.clearTimers();
+}
+
+// 19. Step 6: Category suggestion banner (non-overwriting, accept, dismiss, manual override), learning on save, and rule management
+{
+  const h = createHarness();
+  h.Store.addMerchant('BTS');
+  h.clickAction('nav', { view: 'addExpense' });
+  assert(h.getEl('catSuggestion').hidden === true, 'Step 6: suggestion banner starts hidden when merchant and note are empty');
+
+  // Selecting merchant shows suggestion without overwriting category
+  h.getEl('expMerchant').value = 'BTS';
+  h.getEl('expMerchant').dispatchEvent({ type: 'change' });
+  assert(h.getEl('catSuggestion').hidden === false, 'Step 6: selecting BTS shows suggestion banner');
+  assert(h.getEl('catSuggestionLabel').textContent.includes('Transportation🚗'), 'Step 6: banner suggests Transportation for BTS');
+  assert(h.getEl('expCategory').value === '', 'Step 6: suggestion never silently overwrites category');
+
+  // Dismiss hides banner
+  h.clickAction('dismissCategorySuggestion');
+  assert(h.getEl('catSuggestion').hidden === true, 'Step 6: dismissing hides suggestion banner');
+
+  // Reopen & accept suggestion applies category
+  h.clickAction('nav', { view: 'addExpense' });
+  h.getEl('expMerchant').value = 'BTS';
+  h.getEl('expMerchant').dispatchEvent({ type: 'change' });
+  h.clickAction('acceptCategorySuggestion');
+  assert(h.getEl('expCategory').value === 'Transportation🚗', 'Step 6: accepting suggestion sets category');
+  assert(h.getEl('catSuggestion').hidden === true, 'Step 6: banner hides after accepting suggestion');
+
+  // Saving expense with merchant learns rule without changing prior expenses
+  h.getEl('expAmount').value = '45';
+  h.getEl('expCategory').value = 'Other📦';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  assert(h.Store.getCategoryRules().some(r => r.merchant === 'BTS' && r.category === 'Other📦'), 'Step 6: saving expense learns merchant -> category rule');
+
+  // Manual choice suppresses suggestion
+  h.clickAction('nav', { view: 'addExpense' });
+  h.clickAction('selectCategory', { category: '7-11🏪' });
+  h.getEl('expMerchant').value = 'BTS';
+  h.getEl('expMerchant').dispatchEvent({ type: 'change' });
+  assert(h.getEl('catSuggestion').hidden === true, 'Step 6: manual category choice suppresses suggestion');
+
+  // Manage screen deletes learned rule
+  h.clickAction('nav', { view: 'categoryRulesManage' });
+  assert(h.titleEl.textContent === 'Learned Category Rules', 'Step 6: Learned Category Rules screen opens');
+  assert(h.appEl.innerHTML.includes('BTS'), 'Step 6: learned BTS rule is listed');
+  h.clickAction('deleteCategoryRule', { merchant: 'BTS' });
+  assert(h.Store.getCategoryRules().length === 0, 'Step 6: deleting rule removes it from Store');
+  assert(h.Store.getExpenses().length === 1, 'Step 6: deleting rule never alters historical expenses');
+  h.clearTimers();
+}
+
+// 20. Step 7: Natural-Language Quick Entry fills form without auto-saving, handles missing/ambiguous input, and clears cleanly
+{
+  const h = createHarness();
+  h.clickAction('nav', { view: 'addExpense' });
+  assert(h.appEl.innerHTML.includes('id="quickNlDetails"') && h.appEl.innerHTML.includes('id="nlQuickInput"'), 'Step 7: Add Expense renders optional Quick type bar');
+
+  const today = h.Store.todayISO();
+  const [ty, tm, td] = today.split('-').map(Number);
+  const yDate = new Date(ty, tm - 1, td - 1);
+  const yesterday = `${yDate.getFullYear()}-${String(yDate.getMonth() + 1).padStart(2, '0')}-${String(yDate.getDate()).padStart(2, '0')}`;
+
+  h.getEl('nlQuickInput').value = 'แท็กซี่ 240 เมื่อวาน';
+  h.clickAction('parseQuickEntry');
+  assert(h.getEl('expAmount').value === '240' && h.getEl('expDate').value === yesterday && h.getEl('expCategory').value === 'Transportation🚗', 'Step 7: Thai NL phrase populates amount, yesterday, and category');
+  assert(h.getEl('expNote').value === 'แท็กซี่', 'Step 7: Thai NL phrase preserves description as note');
+  assert(h.getEl('nlQuickInput').value === 'แท็กซี่ 240 เมื่อวาน', 'Step 7: original quick text is preserved until cleared or saved');
+  assert(h.getEl('nlParseFeedback').hidden === false && h.getEl('nlParseFeedback').textContent.includes('Filled:'), 'Step 7: feedback lists detected fields');
+  assert(h.Store.getExpenses().length === 0, 'Step 7: parsing never auto-saves');
+
+  // Edit parsed amount and save explicitly
+  h.getEl('expAmount').value = '250';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  assert(h.Store.getExpenses().length === 1 && h.Store.getExpenses()[0].amount === 250 && h.Store.getExpenses()[0].date === yesterday, 'Step 7: user can edit parsed values before explicit Save');
+
+  // Missing amount leaves amount blank with warning
+  h.clickAction('nav', { view: 'addExpense' });
+  h.getEl('nlQuickInput').value = 'coffee yesterday';
+  h.clickAction('parseQuickEntry');
+  assert(h.getEl('expAmount').value === '' && h.getEl('nlParseFeedback').textContent.includes('Missing: Amount'), 'Step 7: missing amount leaves amount blank and informs user');
+
+  // Ambiguous numbers leave amount blank with warning
+  h.getEl('nlQuickInput').value = 'lunch 100 200';
+  h.clickAction('parseQuickEntry');
+  assert(h.getEl('expAmount').value === '' && h.getEl('nlParseFeedback').textContent.includes('Multiple numbers'), 'Step 7: ambiguous numbers never guess amount');
+
+  // Clear action empties input and hides feedback
+  h.clickAction('clearQuickEntry');
+  assert(h.getEl('nlQuickInput').value === '' && h.getEl('nlParseFeedback').hidden === true, 'Step 7: clearQuickEntry clears text and hides feedback');
+  h.clearTimers();
+}
+
+// 21. Step 8: Recurring expense presets, Home due banner, prefilled recording (no auto-save), pause/resume, and delete safety
+{
+  const h = createHarness();
+  const today = h.Store.todayISO();
+  assert(!h.appEl.innerHTML.includes('id="homeDueBanner"'), 'Step 8: Home hides due banner when no recurring expenses are due');
+
+  // Create a due recurring preset via recurringForm
+  h.clickAction('nav', { view: 'recurringManage' });
+  assert(h.titleEl.textContent === 'Recurring Expenses', 'Step 8: Recurring Expenses screen opens');
+  h.clickAction('nav', { view: 'recurringForm' });
+  h.getEl('recName').value = 'Phone Bill';
+  h.getEl('recAmount').value = '599';
+  h.getEl('recFrequency').value = 'monthly';
+  h.getEl('recNextDue').value = today;
+  h.getEl('recCategory').value = 'Utilities💡';
+  h.getEl('recurringForm').dispatchEvent({ type: 'submit' });
+  assert(h.Store.getRecurringPresets().length === 1, 'Step 8: recurringForm saves new preset');
+  assert(h.appEl.innerHTML.includes('Due Now'), 'Step 8: due preset renders in Due Now section');
+
+  const recId = h.Store.getRecurringPresets()[0].id;
+  h.homeBtn.click();
+  assert(h.appEl.innerHTML.includes('id="homeDueBanner"') && h.appEl.innerHTML.includes('1 recurring expense due'), 'Step 8: Home shows due recurring banner');
+
+  // Pause hides due banner; resume restores it
+  h.clickAction('nav', { view: 'recurringManage' });
+  h.clickAction('toggleRecurringPause', { id: recId, paused: 'true' });
+  h.homeBtn.click();
+  assert(!h.appEl.innerHTML.includes('id="homeDueBanner"'), 'Step 8: pausing preset hides Home due banner');
+  h.clickAction('nav', { view: 'recurringManage' });
+  h.clickAction('toggleRecurringPause', { id: recId, paused: 'false' });
+
+  // Record opens prefilled Add Expense without auto-saving
+  h.clickAction('recordRecurring', { id: recId });
+  assert(h.titleEl.textContent === 'Add Expense', 'Step 8: recordRecurring opens Add Expense');
+  assert(h.getEl('expAmount').value === '599' && h.getEl('expCategory').value === 'Utilities💡' && h.getEl('expDate').value === today, 'Step 8: Add Expense prefills recurring values');
+  assert(h.appEl.innerHTML.includes('Recording recurring: Phone Bill'), 'Step 8: Add Expense displays recurring context banner');
+  assert(h.Store.getExpenses().length === 0, 'Step 8: opening prefilled recurring never auto-saves');
+
+  // User adjusts variable bill amount and saves explicitly
+  h.getEl('expAmount').value = '640.50';
+  h.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+  assert(h.Store.getExpenses().length === 1 && h.Store.getExpenses()[0].amount === 640.5, 'Step 8: explicit Save records adjusted recurring amount');
+  assert(h.Store.getRecurringPresets()[0].nextDueDate > today, 'Step 8: recording advances nextDueDate to next period');
+
+  // Attempting to re-record the old due date is blocked
+  const dup = h.Store.recordRecurringExpense(recId, {
+    date: today, amount: '640.50', category: 'Utilities💡', merchant: '', note: '', expectedDueDate: today
+  });
+  assert(!dup.ok && dup.code === 'CONFLICT', 'Step 8: duplicate recording for same period blocked');
+
+  // Deleting preset preserves historical expense
+  h.Store.deleteRecurringPreset(recId);
+  assert(h.Store.getExpenses().length === 1, 'Step 8: deleting recurring preset keeps recorded expense intact');
+  h.clearTimers();
+}
+
+// 22. Step 10: Spending Insights and Calendar View integrated into Summary (CSP-safe, drill-down, month nav)
+{
+  const h = createHarness({
+    initialStorage: {
+      expenseApp_categories_v1: JSON.stringify(['Food', 'Utilities']),
+      expenseApp_expenses_v1: JSON.stringify([
+        { id: 'ins-p1', date: '2026-11-10', amount: 1000, category: 'Food', merchant: '', note: '' },
+        { id: 'ins-c1', date: '2026-12-05', amount: 1800, category: 'Food', merchant: '', note: 'Big dinner' },
+        { id: 'ins-c2', date: '2026-12-12', amount: 600, category: 'Utilities', merchant: '', note: 'Power' }
+      ]),
+      expenseApp_merchants_v1: JSON.stringify([]),
+      expenseApp_showMerchants_v1: 'true',
+      expenseApp_accentColor_v1: JSON.stringify('#0866CB')
+    }
+  });
+
+  h.clickAction('nav', { view: 'summaryMenu' });
+  const smHtml = h.appEl.innerHTML;
+  const idxInsights = smHtml.indexOf('Spending Insights');
+  const idxCalendar = smHtml.indexOf('Calendar View');
+  const idxToday = smHtml.indexOf('Display Today');
+  assert(idxInsights !== -1 && idxCalendar !== -1 && idxInsights < idxToday && idxCalendar < idxToday, 'Step 10: Spending Insights and Calendar View appear above Display Today');
+
+  // Spending Insights
+  h.clickAction('nav', { view: 'spendingInsights', month: '2026-12' });
+  assert(h.titleEl.textContent === 'Spending Insights', 'Step 10: Spending Insights screen opens');
+  assert(h.appEl.innerHTML.includes('<progress class="insight-bar"'), 'Step 10: Insights renders native CSP-safe progress bars');
+  assert(!/\sstyle="/i.test(h.appEl.innerHTML), 'Step 10: Insights contains zero inline style attributes');
+  assert(h.appEl.innerHTML.includes('Notable Changes') && h.appEl.innerHTML.includes('Largest Expenses'), 'Step 10: Insights renders Notable Changes and Largest Expenses');
+  assert(h.appEl.innerHTML.includes('data-view="filteredExpenses"'), 'Step 10: Insights links categories to filteredExpenses drill-down');
+
+  h.clickAction('shiftInsightsMonth', { month: '2026-11' });
+  assert(h.getEl('insightsMonthPicker').value === '2026-11', 'Step 10: shiftInsightsMonth updates active month');
+
+  h.clickAction('shiftInsightsMonth', { month: '2025-01' });
+  assert(h.appEl.innerHTML.includes('No expenses recorded'), 'Step 10: empty Insights month shows clean empty state');
+
+  // Calendar View
+  h.clickAction('nav', { view: 'calendarView', month: '2026-12' });
+  assert(h.titleEl.textContent === 'Calendar View', 'Step 10: Calendar View screen opens');
+  assert(!/\sstyle="/i.test(h.appEl.innerHTML), 'Step 10: Calendar View contains zero inline style attributes');
+  assert(h.appEl.innerHTML.includes('cal-day__meta'), 'Step 10: Calendar cells render non-color-only spend indicator');
+
+  h.clickAction('selectCalendarDay', { date: '2026-12-05' });
+  assert(h.appEl.innerHTML.includes('Big dinner') && h.appEl.innerHTML.includes('1,800.00'), 'Step 10: selecting day shows that day expenses and total');
+
+  h.clickAction('shiftCalendarMonth', { month: '2027-01' });
+  assert(h.appEl.innerHTML.includes('January 2027') && h.appEl.innerHTML.includes('No expenses on'), 'Step 10: Calendar navigates across year boundary and shows empty day state');
+  h.clearTimers();
+}
+
+// 23. Step 11: Slip Image Picker validation, cancel safety, preview lifecycle cleanup, and form preservation
+(async () => {
+  const h = createHarness();
+  h.clickAction('nav', { view: 'addExpense' });
+  assert(h.appEl.innerHTML.includes('id="importSlipBtn"') && h.appEl.innerHTML.includes('accept="image/*"'), 'Step 11: Add Expense renders Import Bank Slip button and gallery file input');
+  assert(h.getEl('slipPrivacyHint').hidden === true, 'Slip privacy hint is hidden before import');
+
+  // Preserve unsaved form data across validation errors and cancel
+  h.getEl('expAmount').value = '120';
+  h.getEl('expNote').value = 'Keep unsaved note';
+  const fileInput = h.getEl('slipFileInput');
+
+  fileInput.files = [{ name: 'doc.pdf', type: 'application/pdf', size: 1024 }];
+  fileInput.dispatchEvent({ type: 'change' });
+  assert(h.getEl('slipImportError').hidden === false && h.getEl('slipImportError').textContent.includes('Unsupported'), 'Step 11: invalid file type shows error');
+  assert(h.getEl('expAmount').value === '120' && h.getEl('expNote').value === 'Keep unsaved note', 'Step 11: invalid file preserves unsaved form fields');
+
+  fileInput.files = [{ name: 'huge.jpg', type: 'image/jpeg', size: 16 * 1024 * 1024 }];
+  fileInput.dispatchEvent({ type: 'change' });
+  assert(h.getEl('slipImportError').textContent.includes('too large'), 'Step 11: oversized image shows error');
+  assert(h.getEl('expAmount').value === '120', 'Step 11: oversized image preserves amount');
+
+  // Mock cancel (empty files)
+  fileInput.files = [];
+  fileInput.dispatchEvent({ type: 'change' });
+  assert(h.getEl('expAmount').value === '120' && h.getEl('slipPreviewPanel').hidden === true, 'Step 11: cancelling picker leaves form and preview unchanged');
+
+  // Valid image preview with cleanup spy
+  let cleanups = 0;
+  const origPreprocess = h.SlipOCR.preprocessImageForPreview;
+  h.SlipOCR.preprocessImageForPreview = async () => ({
+    ok: true,
+    previewUrl: 'blob:mock-slip-1',
+    ocrCanvas: null,
+    width: 900,
+    height: 1600,
+    originalWidth: 1170,
+    originalHeight: 2080,
+    cleanup() { cleanups++; }
+  });
+  fileInput.files = [{ name: 'slip.jpg', type: 'image/jpeg', size: 102400 }];
+  fileInput.dispatchEvent({ type: 'change' });
+  await new Promise(r => setImmediate(r));
+  assert(h.getEl('slipPreviewPanel').hidden === false && h.getEl('slipPreviewImg').src === 'blob:mock-slip-1', 'Step 11: valid slip shows preview image');
+  assert(h.getEl('slipPrivacyHint').hidden === false, 'Slip privacy hint displays after import completes');
+  assert(h.getEl('expAmount').value === '120' && h.getEl('expNote').value === 'Keep unsaved note', 'Step 11: loading preview preserves unsaved form fields');
+
+  h.clickAction('clearSlipPreview');
+  assert(cleanups === 1 && h.getEl('slipPreviewPanel').hidden === true, 'Step 11: Remove button cleans up object URL and hides preview');
+  assert(h.getEl('slipPrivacyHint').hidden === true, 'Slip privacy hint hides again after Remove');
+
+  // Route change while preview active must also invoke cleanup
+  fileInput.files = [{ name: 'slip2.jpg', type: 'image/jpeg', size: 102400 }];
+  fileInput.dispatchEvent({ type: 'change' });
+  await new Promise(r => setImmediate(r));
+  h.homeBtn.click();
+  assert(cleanups === 2, 'Step 11: navigating away cleans up active slip preview resources');
+  h.SlipOCR.preprocessImageForPreview = origPreprocess;
+  h.clearTimers();
+})();
+
+// 24. Step 12: Local OCR prefill, partial detection, cancel/stale guard, and no auto-save
+(async () => {
+  const h = createHarness();
+  h.clickAction('nav', { view: 'addExpense' });
+  const initialCount = h.Store.getExpenses().length;
+  const origPreprocess = h.SlipOCR.preprocessImageForPreview;
+  const origExtract = h.SlipOCR.extractSlipData;
+  const origCancel = h.SlipOCR.cancelActiveOcr;
+
+  let ocrCleanups = 0;
+  let cancelCalls = 0;
+  h.SlipOCR.preprocessImageForPreview = async () => ({
+    ok: true,
+    previewUrl: 'blob:mock-ocr-slip',
+    ocrCanvas: { fake: true },
+    width: 900,
+    height: 1600,
+    originalWidth: 1170,
+    originalHeight: 2080,
+    cleanup() { ocrCleanups++; }
+  });
+  h.SlipOCR.cancelActiveOcr = () => { cancelCalls++; };
+
+  // Full detection prefills date & amount without auto-saving
+  h.SlipOCR.extractSlipData = async (_canvas, opts) => {
+    if (opts && opts.onProgress) opts.onProgress({ percent: 80, label: 'Reading bank slip locally\u2026 80%' });
+    return { ok: true, date: '2026-12-24', amount: '4720.28', amountValue: 4720.28, warnings: [] };
+  };
+  const fileInput = h.getEl('slipFileInput');
+  fileInput.files = [{ name: 'ktb.jpg', type: 'image/jpeg', size: 102400 }];
+  fileInput.dispatchEvent({ type: 'change' });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert(h.getEl('expDate').value === '2026-12-24' && h.getEl('expAmount').value === '4720.28', 'Step 12: full OCR result prefills Date and Amount');
+  assert(h.getEl('slipPrivacyHint').hidden === false, 'Step 12: privacy hint visible after OCR completes');
+  assert(h.getEl('slipPreviewStatus').textContent.includes('please verify'), 'Step 12: OCR status asks user to verify');
+  assert(h.getEl('slipOcrProgress').hidden === true && h.getEl('slipCancelOcrBtn').hidden === true, 'Step 12: progress and cancel hide after completion');
+  assert(h.Store.getExpenses().length === initialCount, 'Step 12: OCR never auto-saves expense');
+
+  // Partial detection leaves missing field untouched
+  h.getEl('expDate').value = '2026-12-20';
+  h.SlipOCR.extractSlipData = async () => ({
+    ok: true,
+    date: null,
+    amount: '50.00',
+    amountValue: 50,
+    warnings: []
+  });
+  fileInput.files = [{ name: 'partial.jpg', type: 'image/jpeg', size: 102400 }];
+  fileInput.dispatchEvent({ type: 'change' });
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert(h.getEl('expDate').value === '2026-12-20' && h.getEl('expAmount').value === '50.00', 'Step 12: partial OCR updates found field and keeps existing date');
+  assert(h.getEl('slipPreviewStatus').textContent.includes('Date not found'), 'Step 12: partial OCR status reports missing date');
+
+  // Cancel in-flight OCR ignores late result
+  let resolvePending;
+  let capturedSignal = null;
+  h.SlipOCR.extractSlipData = (_canvas, opts) => new Promise((resolve) => {
+    capturedSignal = opts ? opts.signal : null;
+    resolvePending = resolve;
+  });
+  h.getEl('expAmount').value = '99';
+  fileInput.files = [{ name: 'slow.jpg', type: 'image/jpeg', size: 102400 }];
+  fileInput.dispatchEvent({ type: 'change' });
+  await new Promise(r => setImmediate(r));
+  assert(h.getEl('slipOcrProgress').hidden === false && h.getEl('slipCancelOcrBtn').hidden === false, 'Step 12: progress and cancel visible during OCR');
+  h.clickAction('cancelSlipOcr');
+  assert(capturedSignal && capturedSignal.aborted === true && cancelCalls >= 1, 'Step 12: Cancel button aborts signal and terminates worker');
+  assert(h.getEl('slipOcrProgress').hidden === true && h.getEl('slipCancelOcrBtn').hidden === true, 'Step 12: Cancel hides progress and cancel buttons');
+  resolvePending({ ok: true, date: '2026-01-01', amount: '9999.99', amountValue: 9999.99, warnings: [] });
+  await new Promise(r => setImmediate(r));
+  assert(h.getEl('expAmount').value === '99' && h.getEl('expDate').value === '2026-12-20', 'Step 12: late cancelled OCR result never overwrites form');
+
+  // Remove during pending OCR aborts, hides privacy hint, and ignores late result
+  let resolvePending2;
+  h.SlipOCR.extractSlipData = () => new Promise((resolve) => { resolvePending2 = resolve; });
+  fileInput.files = [{ name: 'slow2.jpg', type: 'image/jpeg', size: 102400 }];
+  fileInput.dispatchEvent({ type: 'change' });
+  await new Promise(r => setImmediate(r));
+  h.clickAction('clearSlipPreview');
+  assert(h.getEl('slipPrivacyHint').hidden === true && h.getEl('slipPreviewPanel').hidden === true, 'Step 12: Remove during OCR hides preview and privacy hint');
+  resolvePending2({ ok: true, date: '2026-02-02', amount: '888.88', amountValue: 888.88, warnings: [] });
+  await new Promise(r => setImmediate(r));
+  assert(h.getEl('expAmount').value === '99', 'Step 12: late OCR after Remove never mutates form');
+
+  h.SlipOCR.preprocessImageForPreview = origPreprocess;
+  h.SlipOCR.extractSlipData = origExtract;
+  h.SlipOCR.cancelActiveOcr = origCancel;
+  h.clearTimers();
+
+  console.log('\n-----------------------------------');
+  console.log(`Router Test Results: ${passedTests}/${totalTests} passed, ${failedTests} failed.`);
+  if (failedTests > 0) process.exit(1);
+  console.log('All router assertions PASSED successfully.');
+})();

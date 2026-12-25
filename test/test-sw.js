@@ -89,7 +89,8 @@ function createSwEnv({ failUrls = [], existingCaches = [] } = {}) {
   {
     const env = createSwEnv();
     await env.runInstall();
-    assert(env.addedUrls.includes('./js/app.js') && env.addedUrls.includes('./index.html'), 'SW caches core app shell assets');
+    assert(env.addedUrls.includes('./js/app.js') && env.addedUrls.includes('./js/calc.js') && env.addedUrls.includes('./js/rules.js') && env.addedUrls.includes('./js/nlp.js') && env.addedUrls.includes('./js/slip-ocr.js') && env.addedUrls.includes('./index.html'), 'SW caches core app shell assets including calc.js, rules.js, nlp.js, and slip-ocr.js');
+    assert(!env.addedUrls.some(u => u.includes('vendor/tesseract')), 'SW does not eagerly cache vendor/tesseract assets during install');
     assert(env.addedUrls.includes('./icons/icon-maskable-192.png') && env.addedUrls.includes('./icons/icon-maskable-512.png'), 'F-21: SW pre-caches dedicated maskable icons');
   }
 
@@ -121,11 +122,11 @@ function createSwEnv({ failUrls = [], existingCaches = [] } = {}) {
   // 4. Activate removes only outdated expense-tracker- caches
   {
     const env = createSwEnv({
-      existingCaches: ['expense-tracker-v26', 'expense-tracker-v27', 'expense-tracker-v28', 'other-app-v1']
+      existingCaches: ['expense-tracker-v38', 'expense-tracker-v39', 'expense-tracker-v42', 'other-app-v1']
     });
     await env.runActivate();
-    assert(env.deletedCaches.includes('expense-tracker-v26') && env.deletedCaches.includes('expense-tracker-v27'), 'Activate deletes old expense-tracker caches');
-    assert(!env.deletedCaches.includes('expense-tracker-v28'), 'Activate retains current cache expense-tracker-v28');
+    assert(env.deletedCaches.includes('expense-tracker-v38') && env.deletedCaches.includes('expense-tracker-v39'), 'Activate deletes old expense-tracker caches');
+    assert(!env.deletedCaches.includes('expense-tracker-v42'), 'Activate retains current cache expense-tracker-v42');
     assert(!env.deletedCaches.includes('other-app-v1'), 'Activate never deletes unrelated origin caches');
   }
 

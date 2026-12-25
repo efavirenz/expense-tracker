@@ -7,7 +7,7 @@
 Store.init();
 
 // APP_VERSION is the user-facing release label; CACHE_NAME has an independent cache revision.
-const APP_VERSION = 'v11.7';
+const APP_VERSION = 'v13.0';
 
 const appEl = document.getElementById('app');
 const titleEl = document.getElementById('pageTitle');
@@ -19,23 +19,31 @@ const toastEl = document.getElementById('toast');
 const modalRoot = document.getElementById('modalRoot');
 
 let toastTimer = null;
+let pendingUndo = null;
 const TOAST_SUCCESS_MS = 2600;
 const TOAST_ERROR_MS = 7000;
+const TOAST_UNDO_MS = 7000;
 
 function hideToast() {
   if (!toastEl) return;
   clearTimeout(toastTimer);
   toastTimer = null;
-  toastEl.classList.remove('toast--visible');
+  pendingUndo = null;
+  toastEl.classList.remove('toast--visible', 'toast--has-action');
 }
 
 if (toastEl) {
   toastEl.setAttribute('aria-live', 'polite');
-  toastEl.addEventListener('click', hideToast);
+  toastEl.addEventListener('click', (e) => {
+    if (e && e.target && typeof e.target.closest === 'function' && e.target.closest('#toastUndoBtn')) return;
+    hideToast();
+  });
 }
 
 function showToast(message, isError, durationMs) {
   if (!toastEl) return;
+  pendingUndo = null;
+  toastEl.classList.remove('toast--has-action');
   toastEl.textContent = message;
   toastEl.classList.toggle('toast--error', !!isError);
   toastEl.classList.add('toast--visible');
@@ -44,6 +52,48 @@ function showToast(message, isError, durationMs) {
     ? durationMs
     : (isError ? TOAST_ERROR_MS : TOAST_SUCCESS_MS);
   toastTimer = setTimeout(hideToast, timeout);
+}
+
+function executePendingUndo() {
+  if (!pendingUndo) return;
+  const undo = pendingUndo;
+  hideToast();
+  if (Store.getMutationVersion() !== undo.expectedVersion) {
+    showToast('Undo unavailable because another change occurred.', true);
+    return;
+  }
+  const res = Store.deleteExpense(undo.id);
+  if (!res.ok) {
+    showToast(res.error, true);
+    return;
+  }
+  showToast(res.deleted ? 'Expense undone.' : 'Expense already removed.');
+  if (!hasTransientUi()) render();
+}
+
+function showUndoToast(message, expenseId, expectedVersion, isWarning) {
+  if (!toastEl) return;
+  clearTimeout(toastTimer);
+  pendingUndo = { id: expenseId, expectedVersion };
+  toastEl.innerHTML = '';
+  const msgSpan = document.createElement('span');
+  msgSpan.className = 'toast__message';
+  msgSpan.textContent = message;
+  const undoBtn = document.createElement('button');
+  undoBtn.type = 'button';
+  undoBtn.id = 'toastUndoBtn';
+  undoBtn.className = 'toast__undo';
+  undoBtn.textContent = 'Undo';
+  undoBtn.addEventListener('click', (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    executePendingUndo();
+  });
+  toastEl.appendChild(msgSpan);
+  toastEl.appendChild(undoBtn);
+  toastEl.classList.add('toast--has-action');
+  toastEl.classList.toggle('toast--error', !!isWarning);
+  toastEl.classList.add('toast--visible');
+  toastTimer = setTimeout(hideToast, TOAST_UNDO_MS);
 }
 window.showToast = showToast;
 
@@ -116,6 +166,26 @@ function lastDayOfMonthISO(yyyyMm) {
   return `${yyyyMm}-${String(daysInMonth[m - 1]).padStart(2, '0')}`;
 }
 
+function nextMonthISO(yyyyMm) {
+  if (!isValidIsoMonthString(yyyyMm)) return Store.currentMonthISO();
+  const [y, m] = yyyyMm.split('-').map(Number);
+  if (m === 12) return `${String(y + 1).padStart(4, '0')}-01`;
+  return `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}`;
+}
+
+function formatCompactTHB(n) {
+  const val = Number(n) || 0;
+  if (val >= 100000) return `${Math.floor(val / 1000)}k`;
+  if (val >= 1000) return `${(val / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(Math.round(val));
+}
+
+function formatSignedTHB(delta) {
+  const val = Number(delta) || 0;
+  const sign = val > 0 ? '+' : (val < 0 ? '\u2212' : '');
+  return sign + formatTHB(Math.abs(val));
+}
+
 function recentMonthsRange(monthCount) {
   const count = Number.isInteger(monthCount) && monthCount >= 1 ? monthCount : 1;
   const month = Store.currentMonthISO();
@@ -148,6 +218,277 @@ function monthLabel(yyyyMm) {
   date.setFullYear(y, m - 1, 1);
   if (!Number.isFinite(date.getTime())) return '';
   return monthDisplayFmt.format(date);
+}
+
+function yesterdayISO() {
+  const today = Store.todayISO();
+  const [y, m, d] = today.split('-').map(Number);
+  const date = new Date(y, m - 1, d - 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function updateAmountPreview(inputEl, previewEl, evalBtn) {
+  if (!previewEl) return;
+  const raw = inputEl ? String(inputEl.value ?? '').trim() : '';
+  if (!raw || !AmountCalc.hasOperator(raw)) {
+    previewEl.hidden = true;
+    previewEl.textContent = '';
+    previewEl.classList.remove('amount-preview--error', 'amount-preview--pending');
+    if (evalBtn) evalBtn.hidden = true;
+    return;
+  }
+  const res = AmountCalc.evaluate(raw);
+  previewEl.hidden = false;
+  if (res.ok) {
+    previewEl.classList.remove('amount-preview--error', 'amount-preview--pending');
+    previewEl.textContent = '= ' + formatTHB(res.value);
+    if (evalBtn) evalBtn.hidden = false;
+  } else if (AmountCalc.isIncompleteExpression(raw)) {
+    previewEl.classList.remove('amount-preview--error');
+    previewEl.classList.add('amount-preview--pending');
+    previewEl.textContent = 'Finish calculation\u2026';
+    if (evalBtn) evalBtn.hidden = true;
+  } else {
+    previewEl.classList.remove('amount-preview--pending');
+    previewEl.classList.add('amount-preview--error');
+    previewEl.textContent = res.error;
+    if (evalBtn) evalBtn.hidden = true;
+  }
+}
+
+let activeSlipPreview = null;
+let activeSlipJobId = 0;
+let activeSlipAbort = null;
+
+function createSlipAbortController() {
+  const listeners = new Set();
+  const ctrl = {
+    aborted: false,
+    addEventListener(type, fn) {
+      if (type !== 'abort' || typeof fn !== 'function') return;
+      if (ctrl.aborted) { fn(); return; }
+      listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type !== 'abort') return;
+      listeners.delete(fn);
+    },
+    abort() {
+      if (ctrl.aborted) return;
+      ctrl.aborted = true;
+      listeners.forEach((fn) => {
+        try { fn(); } catch (error) { /* ignore */ }
+      });
+      listeners.clear();
+    }
+  };
+  return ctrl;
+}
+
+function cancelActiveSlipOcr() {
+  activeSlipJobId++;
+  if (activeSlipAbort) {
+    const abortCtrl = activeSlipAbort;
+    activeSlipAbort = null;
+    try { abortCtrl.abort(); } catch (error) { /* ignore */ }
+  }
+  if (typeof SlipOCR !== 'undefined' && typeof SlipOCR.cancelActiveOcr === 'function') {
+    try { SlipOCR.cancelActiveOcr(); } catch (error) { /* ignore */ }
+  }
+}
+
+function releaseActiveSlipPreview() {
+  cancelActiveSlipOcr();
+  if (activeSlipPreview && typeof activeSlipPreview.cleanup === 'function') {
+    try { activeSlipPreview.cleanup(); } catch (error) { /* ignore */ }
+  }
+  activeSlipPreview = null;
+}
+
+function clearSlipPreviewUI() {
+  releaseActiveSlipPreview();
+  const img = document.getElementById('slipPreviewImg');
+  if (img && typeof img.removeAttribute === 'function') img.removeAttribute('src');
+  else if (img) img.src = '';
+  const panel = document.getElementById('slipPreviewPanel');
+  if (panel) panel.hidden = true;
+  const status = document.getElementById('slipPreviewStatus');
+  if (status) status.textContent = '';
+  const progress = document.getElementById('slipOcrProgress');
+  if (progress) {
+    progress.value = 0;
+    progress.hidden = true;
+  }
+  const cancelBtn = document.getElementById('slipCancelOcrBtn');
+  if (cancelBtn) cancelBtn.hidden = true;
+  const hintEl = document.getElementById('slipPrivacyHint');
+  if (hintEl) hintEl.hidden = true;
+  const errEl = document.getElementById('slipImportError');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.hidden = true;
+  }
+}
+
+let addExpenseSuggestionState = {
+  manualChosen: false,
+  dismissedKey: '',
+  suggestedCategory: ''
+};
+
+function refreshCategorySuggestion() {
+  const banner = document.getElementById('catSuggestion');
+  const labelEl = document.getElementById('catSuggestionLabel');
+  const reasonEl = document.getElementById('catSuggestionReason');
+  if (!banner || !labelEl || !reasonEl) return;
+  if (addExpenseSuggestionState.manualChosen) {
+    banner.hidden = true;
+    addExpenseSuggestionState.suggestedCategory = '';
+    return;
+  }
+  const merchEl = document.getElementById('expMerchant');
+  const noteEl = document.getElementById('expNote');
+  const catEl = document.getElementById('expCategory');
+  const merchant = merchEl ? merchEl.value : '';
+  const note = noteEl ? noteEl.value : '';
+  const currentCat = catEl ? catEl.value : '';
+  const suggestion = CategoryRules.suggest({
+    merchant,
+    note,
+    categories: Store.getSelectableCategories(),
+    expenses: Store.getExpenses(),
+    rules: Store.getCategoryRules(),
+    favorites: Store.getFavorites()
+  });
+  if (!suggestion || suggestion.category === currentCat) {
+    banner.hidden = true;
+    addExpenseSuggestionState.suggestedCategory = '';
+    return;
+  }
+  const key = `${merchant}|${note}|${suggestion.category}`;
+  if (addExpenseSuggestionState.dismissedKey === key) {
+    banner.hidden = true;
+    addExpenseSuggestionState.suggestedCategory = '';
+    return;
+  }
+  addExpenseSuggestionState.suggestedCategory = suggestion.category;
+  labelEl.textContent = `Suggested: ${suggestion.category}`;
+  reasonEl.textContent = suggestion.reason;
+  banner.hidden = false;
+}
+
+function applyQuickEntryParse() {
+  const nlInput = document.getElementById('nlQuickInput');
+  const feedbackEl = document.getElementById('nlParseFeedback');
+  if (!nlInput || !feedbackEl) return;
+  const parsed = ExpenseParser.parse(nlInput.value, {
+    categories: Store.getSelectableCategories(),
+    merchants: Store.getMerchants(),
+    expenses: Store.getExpenses(),
+    rules: Store.getCategoryRules(),
+    favorites: Store.getFavorites()
+  });
+  const amtInput = document.getElementById('expAmount');
+  const dateInput = document.getElementById('expDate');
+  const catSelect = document.getElementById('expCategory');
+  const merchSelect = document.getElementById('expMerchant');
+  const noteInput = document.getElementById('expNote');
+
+  if (parsed.ok) {
+    if (amtInput && parsed.fields.amount !== null) {
+      amtInput.value = parsed.fields.amount;
+    }
+    if (dateInput && parsed.fields.date) {
+      dateInput.value = parsed.fields.date;
+    }
+    if (catSelect && parsed.fields.category && Store.getSelectableCategories().includes(parsed.fields.category)) {
+      catSelect.value = parsed.fields.category;
+      addExpenseSuggestionState.manualChosen = true;
+    }
+    if (merchSelect && parsed.fields.merchant) {
+      if (!Store.merchantExists(parsed.fields.merchant)) {
+        merchSelect.innerHTML = merchantOptionsHtml(parsed.fields.merchant, parsed.fields.merchant);
+      }
+      merchSelect.value = parsed.fields.merchant;
+    }
+    if (noteInput && parsed.fields.note) {
+      noteInput.value = parsed.fields.note;
+    }
+    Array.from(appEl.querySelectorAll('.fav-chip')).forEach(btn => {
+      btn.classList.remove('fav-chip--active');
+      btn.setAttribute('aria-pressed', 'false');
+    });
+    clearFormError();
+    syncAddExpenseControls();
+    refreshCategorySuggestion();
+  }
+
+  const parts = [];
+  if (parsed.error) parts.push(parsed.error);
+  if (parsed.detected && parsed.detected.length) {
+    parts.push(`Filled: ${parsed.detected.join(', ')}.`);
+  }
+  if (parsed.missing && parsed.missing.length && parsed.raw) {
+    parts.push(`Missing: ${parsed.missing.join(', ')} — enter manually.`);
+  }
+  if (parsed.warnings && parsed.warnings.length) {
+    parts.push(parsed.warnings.join(' '));
+  }
+  const hasWarn = Boolean(
+    parsed.error ||
+    (parsed.warnings && parsed.warnings.length) ||
+    (parsed.missing && parsed.missing.includes('Amount'))
+  );
+  feedbackEl.textContent = parts.join(' ');
+  feedbackEl.classList.toggle('nl-feedback--warn', hasWarn);
+  feedbackEl.hidden = parts.length === 0;
+}
+
+function clearFormError() {
+  const el = document.getElementById('formError');
+  if (!el) return;
+  el.textContent = '';
+  el.hidden = true;
+}
+
+function syncAddExpenseControls() {
+  const amtInput = document.getElementById('expAmount');
+  const clearBtn = document.getElementById('expAmountClear');
+  if (amtInput && clearBtn) {
+    clearBtn.hidden = !amtInput.value;
+  }
+  updateAmountPreview(
+    amtInput,
+    document.getElementById('expAmountPreview'),
+    document.getElementById('expAmountEval')
+  );
+  const dateInput = document.getElementById('expDate');
+  if (dateInput) {
+    const selectedDate = dateInput.value;
+    Array.from(appEl.querySelectorAll('.date-pill')).forEach(btn => {
+      const active = btn.dataset.date === selectedDate;
+      btn.classList.toggle('date-pill--active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+  const catSelect = document.getElementById('expCategory');
+  if (catSelect) {
+    const selectedCat = catSelect.value;
+    Array.from(appEl.querySelectorAll('.cat-chip')).forEach(btn => {
+      const selected = btn.dataset.category === selectedCat && selectedCat !== '';
+      btn.classList.toggle('cat-chip--selected', selected);
+      btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    });
+  }
+  const badgeEl = document.getElementById('moreDetailsBadge');
+  if (badgeEl) {
+    const merchEl = document.getElementById('expMerchant');
+    const noteEl = document.getElementById('expNote');
+    const filled = [];
+    if (merchEl && merchEl.value) filled.push(merchEl.value);
+    if (noteEl && noteEl.value.trim()) filled.push('Note');
+    badgeEl.textContent = filled.length ? filled.join(' · ') : '';
+  }
 }
 
 function renderFormErrorHtml() {
@@ -535,6 +876,19 @@ function sanitizeScreenState(raw) {
     if (isValidIsoMonthString(raw.month)) screen.month = raw.month;
     return screen;
   }
+  if (view === 'spendingInsights') {
+    const screen = { view };
+    if (isValidIsoMonthString(raw.month)) screen.month = raw.month;
+    return screen;
+  }
+  if (view === 'calendarView') {
+    const screen = { view };
+    if (isValidIsoMonthString(raw.month)) screen.month = raw.month;
+    if (isValidIsoDateString(raw.selectedDate) && (!screen.month || raw.selectedDate.slice(0, 7) === screen.month)) {
+      screen.selectedDate = raw.selectedDate;
+    }
+    return screen;
+  }
   if (view === 'searchExpenses') {
     const screen = { view };
     if (isValidIsoMonthString(raw.startMonth)) screen.startMonth = raw.startMonth;
@@ -545,6 +899,22 @@ function sanitizeScreenState(raw) {
   if (view === 'expenseEdit') {
     if (typeof raw.id !== 'string' || !raw.id.trim()) return null;
     return { view, id: raw.id };
+  }
+  if (view === 'favoriteForm') {
+    const screen = { view };
+    if (typeof raw.id === 'string' && raw.id.trim()) screen.id = raw.id;
+    return screen;
+  }
+  if (view === 'recurringForm') {
+    const screen = { view };
+    if (typeof raw.id === 'string' && raw.id.trim()) screen.id = raw.id;
+    return screen;
+  }
+  if (view === 'addExpense') {
+    const screen = { view };
+    if (typeof raw.recurringId === 'string' && raw.recurringId.trim()) screen.recurringId = raw.recurringId;
+    if (isValidIsoDateString(raw.recurringDueDate)) screen.recurringDueDate = raw.recurringDueDate;
+    return screen;
   }
   if (view === 'categoryRenameForm' || view === 'merchantRenameForm') {
     if (typeof raw.oldname !== 'string' || !raw.oldname.trim()) return null;
@@ -626,6 +996,9 @@ function bootstrapRouterHistory() {
     minVerifiedEntryIndex = 0;
     syncBrowserHistory(true);
   } else {
+    if (!Store.getRecoveryState() && Store.getPreferences().startOnAddExpense) {
+      state.stack = [{ view: 'home' }, { view: 'addExpense' }];
+    }
     syncBrowserHistory(true);
   }
   window.addEventListener('popstate', event => {
@@ -707,6 +1080,8 @@ const Screens = {
     const month = Store.currentMonthISO();
     const todayTotal = Store.grandTotal(Store.getExpensesForDate(today));
     const monthTotal = Store.grandTotal(Store.getExpensesForMonth(month));
+    const prefs = Store.getPreferences();
+    const dueRecurring = Store.getDueRecurringPresets();
     return {
       title: 'Expenses',
       back: false,
@@ -725,10 +1100,16 @@ const Screens = {
             <span class="month-glance__value">${formatTHB(todayTotal)}</span>
           </span>
         </button>
+        ${dueRecurring.length ? `
+        <button type="button" class="due-banner" id="homeDueBanner" data-action="nav" data-view="recurringManage">
+          <span class="due-banner__text">${dueRecurring.length} recurring expense${dueRecurring.length === 1 ? '' : 's'} due</span>
+          <span class="chev">&#8250;</span>
+        </button>` : ''}
+        <button type="button" class="btn btn--primary home-add-cta" data-action="nav" data-view="addExpense">
+          <span class="home-add-cta__plus" aria-hidden="true">+</span>
+          <span>Add Expense</span>
+        </button>
         <nav class="menu-list">
-          <button class="menu-item" data-action="nav" data-view="addExpense">
-            <span>Add Expense</span><span class="chev">&#8250;</span>
-          </button>
           <button class="menu-item" data-action="nav" data-view="expensesList" data-month="${escapeHtml(month)}">
             <span>View / Edit Expenses</span><span class="chev">&#8250;</span>
           </button>
@@ -738,73 +1119,804 @@ const Screens = {
           <button class="menu-item" data-action="nav" data-view="categoriesMenu">
             <span>Edit Category / Merchant</span><span class="chev">&#8250;</span>
           </button>
+          <button class="menu-item" data-action="nav" data-view="favoritesManage">
+            <span>Quick Favorites</span><span class="chev">&#8250;</span>
+          </button>
+          <button class="menu-item" data-action="nav" data-view="recurringManage">
+            <span>Recurring Expenses</span><span class="chev">&#8250;</span>
+          </button>
           <button class="menu-item" data-action="nav" data-view="changeColor">
             <span>Change color</span><span class="chev">&#8250;</span>
           </button>
           <button class="menu-item" data-action="nav" data-view="backup">
             <span>Backup & Restore</span><span class="chev">&#8250;</span>
           </button>
-        </nav>`
+        </nav>
+        <div class="home-pref-card">
+          <label class="toggle-control home-pref-toggle">
+            <input type="checkbox" id="toggleStartOnAdd" ${prefs.startOnAddExpense ? 'checked' : ''}>
+            <span class="toggle-switch"></span>
+            <span class="toggle-label">Open app on Add Expense</span>
+          </label>
+        </div>`,
+      afterRender() {
+        const toggle = document.getElementById('toggleStartOnAdd');
+        if (toggle) {
+          toggle.addEventListener('change', (e) => {
+            const enabled = !!e.target.checked;
+            const res = Store.setPreferences({ startOnAddExpense: enabled });
+            if (!res.ok) {
+              e.target.checked = !enabled;
+              showToast(res.error, true);
+              return;
+            }
+            showToast(enabled ? 'App will open on Add Expense.' : 'App will open on Home.');
+          });
+        }
+      }
     };
   },
 
   addExpense(p) {
+    addExpenseSuggestionState = {
+      manualChosen: false,
+      dismissedKey: '',
+      suggestedCategory: ''
+    };
     const today = Store.todayISO();
+    const yesterday = yesterdayISO();
+    const selectableCategories = Store.getSelectableCategories();
+    const selectableSet = new Set(selectableCategories);
+    const quickCategories = Store.getFrequentCategories({ windowDays: 90, limit: 6 });
+    const favorites = Store.getFavorites();
+    const prefs = Store.getPreferences();
+    const recurringPreset = (p && p.recurringId)
+      ? Store.getRecurringPresets().find(r => r.id === p.recurringId) || null
+      : null;
+    const recurringDueDate = recurringPreset
+      ? ((p && isValidIsoDateString(p.recurringDueDate)) ? p.recurringDueDate : recurringPreset.nextDueDate)
+      : '';
+    const initialAmount = recurringPreset
+      ? (recurringPreset.amount % 1 === 0 ? String(recurringPreset.amount) : recurringPreset.amount.toFixed(2))
+      : '';
+    const initialDate = recurringPreset
+      ? (recurringDueDate <= today ? recurringDueDate : today)
+      : today;
+    const initialCategory = recurringPreset
+      ? (recurringPreset.category && selectableSet.has(recurringPreset.category) ? recurringPreset.category : '')
+      : ((prefs.lastCategory && selectableSet.has(prefs.lastCategory)) ? prefs.lastCategory : '');
+    const initialMerchant = recurringPreset ? (recurringPreset.merchant || '') : '';
+    const initialNote = recurringPreset ? (recurringPreset.note || '') : '';
+    if (recurringPreset && initialCategory) {
+      addExpenseSuggestionState.manualChosen = true;
+    }
+    const favoritesHtml = favorites.length
+      ? `<div class="fav-strip" role="group" aria-label="Favorite expense presets">
+          ${favorites.map(f => {
+            const hasActiveCat = Boolean(f.category && selectableSet.has(f.category));
+            const amtLabel = typeof f.amount === 'number' ? formatTHB(f.amount) : 'Any amount';
+            const catMeta = hasActiveCat
+              ? escapeHtml(f.category)
+              : '<span class="fav-chip__warn">Pick category</span>';
+            return `<button type="button" class="fav-chip" data-action="applyFavorite" data-id="${escapeHtml(f.id)}" aria-pressed="false">
+              <span class="fav-chip__name">${escapeHtml(f.name)}</span>
+              <span class="fav-chip__meta">${escapeHtml(amtLabel)} &middot; ${catMeta}</span>
+            </button>`;
+          }).join('')}
+        </div>`
+      : `<button type="button" class="favorites-empty" data-action="nav" data-view="favoriteForm">+ Add your first favorite</button>`;
     return {
       title: 'Add Expense',
       back: true,
       html: `
-        <form class="form" id="expenseForm">
+        <form class="form add-expense-form" id="expenseForm" novalidate>
           ${renderFormErrorHtml()}
+          ${recurringPreset ? `<div class="recurring-context-banner" role="note">Recording recurring: ${escapeHtml(recurringPreset.name)} (Due ${escapeHtml(formatDateDisplay(recurringDueDate))}) &mdash; adjust amount or details if needed, then tap Save.</div>` : ''}
+          <div class="favorites-bar">
+            <div class="favorites-bar__header">
+              <span class="field__label">Quick Favorites</span>
+              <button type="button" class="favorites-bar__manage" data-action="nav" data-view="favoritesManage">Manage</button>
+            </div>
+            ${favoritesHtml}
+          </div>
+          <details class="quick-nl" id="quickNlDetails">
+            <summary class="quick-nl__summary">Quick type (e.g. coffee 65, &#3585;&#3634;&#3649;&#3615; 65 &#3648;&#3617;&#3639;&#3656;&#3629;&#3623;&#3634;&#3609;)</summary>
+            <div class="quick-nl__body">
+              <div class="quick-nl__row">
+                <input type="text" id="nlQuickInput" class="quick-nl__input" maxlength="200" placeholder="e.g. lunch 120, &#3585;&#3634;&#3649;&#3615; 65 &#3648;&#3617;&#3639;&#3656;&#3629;&#3623;&#3634;&#3609;" autocomplete="off">
+                <button type="button" id="nlClearBtn" class="quick-nl__clear" data-action="clearQuickEntry" aria-label="Clear quick text" hidden>&times;</button>
+                <button type="button" id="nlParseBtn" class="btn btn--outline quick-nl__btn" data-action="parseQuickEntry">Fill</button>
+              </div>
+              <div id="nlParseFeedback" class="nl-feedback" role="status" aria-live="polite" hidden></div>
+            </div>
+          </details>
+          <div class="slip-import-section">
+            <div class="slip-import-bar">
+              <button type="button" class="btn btn--outline slip-import-btn" id="importSlipBtn" data-action="chooseSlipFile">Import Bank Slip</button>
+              <input type="file" id="slipFileInput" accept="image/*" hidden>
+            </div>
+            <div id="slipPrivacyHint" class="slip-import-hint" hidden>Pick a slip photo from your gallery. Stays on your device &mdash; never uploaded.</div>
+            <div id="slipImportError" class="form-error" role="alert" hidden></div>
+            <div id="slipPreviewPanel" class="slip-preview" hidden>
+              <img id="slipPreviewImg" class="slip-preview__img" alt="Selected bank slip preview">
+              <div class="slip-preview__body">
+                <div id="slipPreviewStatus" class="slip-preview__status" role="status" aria-live="polite"></div>
+                <progress id="slipOcrProgress" class="slip-preview__progress" value="0" max="100" hidden></progress>
+                <div class="slip-preview__actions">
+                  <button type="button" class="btn btn--outline" id="slipCancelOcrBtn" data-action="cancelSlipOcr" hidden>Cancel</button>
+                  <button type="button" class="btn btn--outline" data-action="chooseSlipFile">Replace</button>
+                  <button type="button" class="btn btn--ghost" id="slipClearBtn" data-action="clearSlipPreview">Remove</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="amount-hero">
+            <span class="amount-hero__currency" aria-hidden="true">&#3647;</span>
+            <input type="text" id="expAmount" class="amount-hero__input" inputmode="none" autocomplete="off" spellcheck="false" value="${escapeHtml(initialAmount)}" placeholder="0.00" aria-label="Expense amount in THB" required>
+            <span class="amount-hero__code" aria-hidden="true">THB</span>
+            <button type="button" id="expAmountClear" class="amount-hero__clear" data-action="clearAmount" aria-label="Clear amount" hidden>&times;</button>
+          </div>
+          <div class="amount-preview-row">
+            <div id="expAmountPreview" class="amount-preview" aria-live="polite" hidden></div>
+            <button type="button" id="expAmountEval" class="btn btn--outline amount-eval-btn" data-action="keypadKey" data-key="=" aria-label="Apply calculated amount" hidden>=</button>
+          </div>
+          <div class="quick-date-row" role="group" aria-label="Expense date">
+            <button type="button" class="date-pill date-pill--active" id="dateTodayBtn" data-action="setAddDate" data-date="${escapeHtml(today)}" aria-pressed="true">Today</button>
+            <button type="button" class="date-pill" id="dateYesterdayBtn" data-action="setAddDate" data-date="${escapeHtml(yesterday)}" aria-pressed="false">Yesterday</button>
+            <input type="date" id="expDate" class="quick-date-row__input" value="${escapeHtml(initialDate)}" max="${escapeHtml(today)}" aria-label="Choose date" required>
+          </div>
+          <div class="add-section">
+            <div class="add-section__header">
+              <span class="field__label" id="expCategoryLabel">Category</span>
+              <span class="add-section__hint">Frequent picks &middot; all below</span>
+            </div>
+            <div id="catSuggestion" class="cat-suggestion" role="status" aria-live="polite" hidden>
+              <div class="cat-suggestion__text">
+                <div class="cat-suggestion__label" id="catSuggestionLabel"></div>
+                <div class="cat-suggestion__reason" id="catSuggestionReason"></div>
+              </div>
+              <div class="cat-suggestion__actions">
+                <button type="button" class="btn btn--outline cat-suggestion__apply" id="catSuggestionApplyBtn" data-action="acceptCategorySuggestion">Use</button>
+                <button type="button" class="cat-suggestion__dismiss" id="catSuggestionDismissBtn" data-action="dismissCategorySuggestion" aria-label="Dismiss suggestion">&times;</button>
+              </div>
+            </div>
+            ${quickCategories.length ? `
+            <div class="cat-chips" role="group" aria-labelledby="expCategoryLabel">
+              ${quickCategories.map(c => `<button type="button" class="cat-chip" data-action="selectCategory" data-category="${escapeHtml(c)}" aria-pressed="false">${escapeHtml(c)}</button>`).join('')}
+            </div>` : ''}
+            <select id="expCategory" aria-label="All categories" required>${categoryOptionsHtml(initialCategory)}</select>
+          </div>
+          <details class="more-details" id="moreDetails">
+            <summary class="more-details__summary">
+              <span class="more-details__title">More details</span>
+              <span class="more-details__badge" id="moreDetailsBadge"></span>
+            </summary>
+            <div class="more-details__body">
+              <label class="field">
+                <span class="field__label">Merchant (optional)</span>
+                <div class="field__row">
+                  <select id="expMerchant">${merchantOptionsHtml(initialMerchant, initialMerchant)}</select>
+                  <button type="button" class="btn btn--outline merchant-add-btn" data-action="addMerchantInline" data-target="expMerchant" aria-label="Add new merchant">+</button>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field__label">Note (optional)</span>
+                <textarea id="expNote" rows="2" maxlength="500" placeholder="Add a note&hellip;">${escapeHtml(initialNote)}</textarea>
+              </label>
+            </div>
+          </details>
+          <div class="numpad" id="amountNumpad" role="group" aria-label="Amount keypad">
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="7">7</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="8">8</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="9">9</button>
+            <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="/" aria-label="Divide">&divide;</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="4">4</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="5">5</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="6">6</button>
+            <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="*" aria-label="Multiply">&times;</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="1">1</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="2">2</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="3">3</button>
+            <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="-" aria-label="Subtract">&minus;</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="." aria-label="Decimal point">.</button>
+            <button type="button" class="numpad__key" data-action="keypadKey" data-key="0">0</button>
+            <button type="button" class="numpad__key numpad__key--fn" data-action="keypadKey" data-key="backspace" aria-label="Backspace">&#9003;</button>
+            <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="+" aria-label="Add">+</button>
+          </div>
+          <div class="form-actions add-expense-actions">
+            ${recurringPreset
+              ? `<button type="button" class="btn btn--ghost" data-action="goBack">Cancel</button>`
+              : `<button type="button" class="btn btn--outline" id="addSaveAnotherBtn">Save &amp; Another</button>`}
+            <button type="submit" class="btn btn--primary" id="addSaveBtn">Save Expense</button>
+          </div>
+        </form>`,
+      afterRender() {
+        const form = document.getElementById('expenseForm');
+        const amtInput = document.getElementById('expAmount');
+        const dateInput = document.getElementById('expDate');
+        const catSelect = document.getElementById('expCategory');
+        const merchSelect = document.getElementById('expMerchant');
+        const noteInput = document.getElementById('expNote');
+        const guard = createSubmitGuard(form);
+
+        if (amtInput) {
+          amtInput.addEventListener('input', () => {
+            clearFormError();
+            syncAddExpenseControls();
+          });
+        }
+        if (dateInput) {
+          dateInput.addEventListener('change', () => {
+            clearFormError();
+            syncAddExpenseControls();
+          });
+        }
+        if (catSelect) {
+          catSelect.addEventListener('change', () => {
+            addExpenseSuggestionState.manualChosen = true;
+            clearFormError();
+            syncAddExpenseControls();
+            refreshCategorySuggestion();
+          });
+        }
+        if (merchSelect) {
+          merchSelect.addEventListener('change', () => {
+            syncAddExpenseControls();
+            refreshCategorySuggestion();
+          });
+        }
+        if (noteInput) {
+          noteInput.addEventListener('input', () => {
+            syncAddExpenseControls();
+            refreshCategorySuggestion();
+          });
+          noteInput.addEventListener('focus', () => {
+            if (form) form.classList.add('add-expense-form--note-focus');
+          });
+          noteInput.addEventListener('blur', () => {
+            if (form) form.classList.remove('add-expense-form--note-focus');
+          });
+        }
+        const nlInput = document.getElementById('nlQuickInput');
+        const nlClearBtn = document.getElementById('nlClearBtn');
+        if (nlInput) {
+          nlInput.addEventListener('input', () => {
+            if (nlClearBtn) nlClearBtn.hidden = !nlInput.value;
+          });
+          nlInput.addEventListener('focus', () => {
+            if (form) form.classList.add('add-expense-form--note-focus');
+          });
+          nlInput.addEventListener('blur', () => {
+            if (form) form.classList.remove('add-expense-form--note-focus');
+          });
+          nlInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              applyQuickEntryParse();
+            }
+          });
+        }
+        const slipFileInput = document.getElementById('slipFileInput');
+        if (slipFileInput) {
+          slipFileInput.addEventListener('change', async (e) => {
+            const file = e.target.files && e.target.files[0];
+            e.target.value = '';
+            if (!file) return;
+            const errEl = document.getElementById('slipImportError');
+            const importBtn = document.getElementById('importSlipBtn');
+            const panel = document.getElementById('slipPreviewPanel');
+            const img = document.getElementById('slipPreviewImg');
+            const status = document.getElementById('slipPreviewStatus');
+            const progress = document.getElementById('slipOcrProgress');
+            const cancelBtn = document.getElementById('slipCancelOcrBtn');
+            const hintEl = document.getElementById('slipPrivacyHint');
+            if (errEl) {
+              errEl.textContent = '';
+              errEl.hidden = true;
+            }
+            const validation = SlipOCR.validateImageFile(file);
+            if (!validation.ok) {
+              if (errEl) {
+                errEl.textContent = validation.error;
+                errEl.hidden = false;
+              }
+              return;
+            }
+            cancelActiveSlipOcr();
+            const jobId = activeSlipJobId;
+            if (importBtn) importBtn.disabled = true;
+            if (panel) panel.hidden = false;
+            if (progress) {
+              progress.value = 0;
+              progress.hidden = true;
+            }
+            if (cancelBtn) cancelBtn.hidden = true;
+            if (status) status.textContent = 'Preparing image preview\u2026';
+            const res = await SlipOCR.preprocessImageForPreview(file);
+            if (importBtn && importBtn.isConnected) importBtn.disabled = false;
+            if (jobId !== activeSlipJobId || !panel || !panel.isConnected) {
+              if (res && typeof res.cleanup === 'function') res.cleanup();
+              return;
+            }
+            if (!res.ok) {
+              if (!activeSlipPreview) panel.hidden = true;
+              if (errEl) {
+                errEl.textContent = res.error;
+                errEl.hidden = false;
+              }
+              return;
+            }
+            releaseActiveSlipPreview();
+            const ocrJobId = activeSlipJobId;
+            activeSlipPreview = res;
+            if (img) img.src = res.previewUrl;
+            panel.hidden = false;
+
+            if (res.ocrCanvas && typeof SlipOCR.extractSlipData === 'function') {
+              const abortCtrl = createSlipAbortController();
+              activeSlipAbort = abortCtrl;
+              if (progress) {
+                progress.value = 5;
+                progress.hidden = false;
+              }
+              if (cancelBtn) cancelBtn.hidden = false;
+              if (status) status.textContent = 'Reading bank slip locally\u2026';
+
+              const ocrRes = await SlipOCR.extractSlipData(res.ocrCanvas, {
+                todayISO: Store.todayISO(),
+                signal: abortCtrl,
+                onProgress: (info) => {
+                  if (ocrJobId !== activeSlipJobId || !panel.isConnected) return;
+                  if (progress && info && typeof info.percent === 'number') {
+                    progress.value = Math.max(5, Math.min(100, Math.round(info.percent)));
+                  }
+                  if (status && info && info.label) {
+                    status.textContent = info.label;
+                  }
+                }
+              });
+
+              if (ocrJobId !== activeSlipJobId || !panel.isConnected) return;
+              if (activeSlipAbort === abortCtrl) activeSlipAbort = null;
+              if (progress) {
+                progress.value = 0;
+                progress.hidden = true;
+              }
+              if (cancelBtn) cancelBtn.hidden = true;
+              if (hintEl) hintEl.hidden = false;
+
+              if (ocrRes && ocrRes.ok) {
+                const dateEl = document.getElementById('expDate');
+                const amountEl = document.getElementById('expAmount');
+                if (ocrRes.date && dateEl) dateEl.value = ocrRes.date;
+                if (ocrRes.amount && amountEl) amountEl.value = ocrRes.amount;
+                if (ocrRes.date || ocrRes.amount) {
+                  clearFormError();
+                  syncAddExpenseControls();
+                }
+                const parts = [];
+                if (ocrRes.date && ocrRes.amount) {
+                  parts.push(`OCR result (please verify): Date ${formatDateDisplay(ocrRes.date)}, Amount ${formatTHB(ocrRes.amountValue)}.`);
+                } else if (ocrRes.amount) {
+                  parts.push(`OCR result (please verify): Amount ${formatTHB(ocrRes.amountValue)}. Date not found \u2014 enter manually.`);
+                } else if (ocrRes.date) {
+                  parts.push(`OCR result (please verify): Date ${formatDateDisplay(ocrRes.date)}. Amount not found \u2014 enter manually.`);
+                } else {
+                  parts.push('Could not read Date or Amount from this slip. Please enter them manually.');
+                }
+                if (Array.isArray(ocrRes.warnings) && ocrRes.warnings.length > 0) {
+                  parts.push(ocrRes.warnings.join(' '));
+                }
+                if (status) status.textContent = parts.join(' ');
+              } else if (ocrRes && ocrRes.code === 'CANCELLED') {
+                if (status) status.textContent = 'Slip reading cancelled. Review the slip above and enter Date & Amount manually.';
+              } else if (status) {
+                status.textContent = (ocrRes && ocrRes.error) || 'Could not read slip automatically. Please enter Date & Amount manually.';
+              }
+            } else {
+              if (hintEl) hintEl.hidden = false;
+              if (status) {
+                status.textContent = 'Local preview ready. Automatic reading unavailable \u2014 review the slip above and enter Date & Amount manually.';
+              }
+            }
+          });
+        }
+        syncAddExpenseControls();
+        refreshCategorySuggestion();
+
+        const submitAddExpense = (addAnother) => {
+          if (!guard.lock()) return;
+          const date = document.getElementById('expDate').value;
+          const rawAmount = document.getElementById('expAmount').value;
+          let amount = rawAmount;
+          if (AmountCalc.hasOperator(rawAmount)) {
+            const calc = AmountCalc.evaluate(rawAmount);
+            if (!calc.ok) { guard.unlock(); showFormError(calc.error); return; }
+            amount = calc.formatted;
+          }
+          const category = document.getElementById('expCategory').value;
+          const merchant = document.getElementById('expMerchant').value;
+          const note = document.getElementById('expNote').value;
+          const res = recurringPreset
+            ? Store.recordRecurringExpense(recurringPreset.id, {
+                date,
+                amount,
+                category,
+                merchant,
+                note,
+                expectedDueDate: recurringDueDate
+              })
+            : Store.addExpense({ date, amount, category, merchant, note });
+          if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
+          Store.setPreferences({ lastCategory: category });
+          if (merchant && merchant.trim()) {
+            Store.setCategoryRule(merchant.trim(), category);
+          }
+          const expectedVersion = Store.getMutationVersion();
+          if (recurringPreset) {
+            showToast(res.warning || 'Recurring expense recorded.', !!res.warning);
+            goBack();
+            return;
+          }
+          if (addAnother) {
+            if (amtInput) amtInput.value = '';
+            if (noteInput) noteInput.value = '';
+            if (merchSelect) merchSelect.value = '';
+            if (nlInput) nlInput.value = '';
+            if (nlClearBtn) nlClearBtn.hidden = true;
+            const nlFeedback = document.getElementById('nlParseFeedback');
+            if (nlFeedback) {
+              nlFeedback.textContent = '';
+              nlFeedback.classList.remove('nl-feedback--warn');
+              nlFeedback.hidden = true;
+            }
+            const detailsEl = document.getElementById('moreDetails');
+            if (detailsEl) detailsEl.open = false;
+            clearSlipPreviewUI();
+            addExpenseSuggestionState = {
+              manualChosen: false,
+              dismissedKey: '',
+              suggestedCategory: ''
+            };
+            Array.from(appEl.querySelectorAll('.fav-chip')).forEach(btn => {
+              btn.classList.remove('fav-chip--active');
+              btn.setAttribute('aria-pressed', 'false');
+            });
+            clearFormError();
+            syncAddExpenseControls();
+            refreshCategorySuggestion();
+            guard.unlock();
+            showUndoToast(res.warning || 'Expense saved. Ready for next.', res.record.id, expectedVersion, !!res.warning);
+            return;
+          }
+          showUndoToast(res.warning || 'Expense saved.', res.record.id, expectedVersion, !!res.warning);
+          goHome();
+        };
+
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          submitAddExpense(false);
+        });
+        const saveAnotherBtn = document.getElementById('addSaveAnotherBtn');
+        if (saveAnotherBtn) {
+          saveAnotherBtn.addEventListener('click', () => submitAddExpense(true));
+        }
+      }
+    };
+  },
+
+  favoritesManage() {
+    const favorites = Store.getFavorites();
+    const selectableSet = new Set(Store.getSelectableCategories());
+    const suggestions = Store.getSuggestedFavorites({ minCount: 3, limit: 5 });
+    return {
+      title: 'Quick Favorites',
+      back: true,
+      html: `
+        <button type="button" class="btn btn--primary home-add-cta" data-action="nav" data-view="favoriteForm">
+          <span class="home-add-cta__plus" aria-hidden="true">+</span>
+          <span>New Favorite</span>
+        </button>
+        ${favorites.length ? `
+        <ul class="fav-manage-list">
+          ${favorites.map((f, idx) => {
+            const hasActiveCat = Boolean(f.category && selectableSet.has(f.category));
+            const amtLabel = typeof f.amount === 'number' ? formatTHB(f.amount) : 'Variable amount';
+            const catMeta = hasActiveCat
+              ? escapeHtml(f.category)
+              : '<span class="fav-manage-row__warn">Category removed &mdash; tap to update</span>';
+            const merchMeta = f.merchant ? ` &middot; ${escapeHtml(f.merchant)}` : '';
+            return `
+            <li class="fav-manage-row">
+              <button type="button" class="fav-manage-row__main" data-action="nav" data-view="favoriteForm" data-id="${escapeHtml(f.id)}">
+                <span class="fav-manage-row__name">${escapeHtml(f.name)}</span>
+                <span class="fav-manage-row__meta">${escapeHtml(amtLabel)} &middot; ${catMeta}${merchMeta}</span>
+                ${f.note ? `<span class="fav-manage-row__note">${escapeHtml(f.note)}</span>` : ''}
+              </button>
+              <div class="fav-manage-row__order">
+                <button type="button" class="fav-order-btn" data-action="moveFavorite" data-id="${escapeHtml(f.id)}" data-dir="up" aria-label="Move ${escapeHtml(f.name)} up" ${idx === 0 ? 'disabled' : ''}>&#8593;</button>
+                <button type="button" class="fav-order-btn" data-action="moveFavorite" data-id="${escapeHtml(f.id)}" data-dir="down" aria-label="Move ${escapeHtml(f.name)} down" ${idx === favorites.length - 1 ? 'disabled' : ''}>&#8595;</button>
+              </div>
+            </li>`;
+          }).join('')}
+        </ul>` : `<div class="empty-state">No favorites yet. Create presets for expenses you enter often.</div>`}
+        ${suggestions.length ? `
+        <section class="backup-section fav-suggest-section">
+          <h2 class="section-title">Suggested from your history</h2>
+          <p class="section-hint">Repeated expenses you have logged 3 or more times.</p>
+          <ul class="fav-suggest-list">
+            ${suggestions.map(s => {
+              const amtValue = s.amount % 1 === 0 ? String(s.amount) : s.amount.toFixed(2);
+              const merchMeta = s.merchant ? ` &middot; ${escapeHtml(s.merchant)}` : '';
+              return `
+              <li class="fav-suggest-row">
+                <div class="fav-suggest-row__info">
+                  <span class="fav-manage-row__name">${escapeHtml(s.name)}</span>
+                  <span class="fav-manage-row__meta">${escapeHtml(formatTHB(s.amount))} &middot; ${escapeHtml(s.category)}${merchMeta} &middot; Used ${s.count}&times;</span>
+                </div>
+                <button type="button" class="btn btn--outline fav-suggest-row__add" data-action="addSuggestedFavorite" data-name="${escapeHtml(s.name)}" data-amount="${escapeHtml(amtValue)}" data-category="${escapeHtml(s.category)}" data-merchant="${escapeHtml(s.merchant || '')}">Add</button>
+              </li>`;
+            }).join('')}
+          </ul>
+        </section>` : ''}`
+    };
+  },
+
+  favoriteForm(p) {
+    const isEdit = Boolean(p && p.id);
+    const existing = isEdit ? Store.getFavorites().find(f => f.id === p.id) : null;
+    if (isEdit && !existing) {
+      return {
+        title: 'Edit Favorite',
+        back: true,
+        html: `<div class="empty-state">This favorite no longer exists.</div>`
+      };
+    }
+    const selectableCategories = Store.getSelectableCategories();
+    const isMissingCat = Boolean(existing && (!existing.category || !selectableCategories.includes(existing.category)));
+    const amountValue = existing && typeof existing.amount === 'number'
+      ? (existing.amount % 1 === 0 ? String(existing.amount) : existing.amount.toFixed(2))
+      : '';
+    const existingMerchant = existing ? (existing.merchant || '') : '';
+    return {
+      title: isEdit ? 'Edit Favorite' : 'New Favorite',
+      back: true,
+      html: `
+        <form class="form" id="favoriteForm" novalidate>
+          ${renderFormErrorHtml()}
+          ${isMissingCat ? `<div class="section-hint" role="note">This favorite's previous category was removed. Choose an active category before saving.</div>` : ''}
           <label class="field">
-            <span class="field__label">Date</span>
-            <input type="date" id="expDate" value="${escapeHtml(today)}" max="${escapeHtml(today)}" required>
+            <span class="field__label">Preset Name</span>
+            <input type="text" id="favName" maxlength="100" value="${escapeHtml(existing ? existing.name : '')}" placeholder="e.g. Coffee, BTS" required>
           </label>
           <label class="field">
-            <span class="field__label">Expense (THB)</span>
-            <input type="number" id="expAmount" inputmode="decimal" step="0.01" min="0.01" placeholder="0.00" required autofocus>
+            <span class="field__label">Default Amount in THB (optional)</span>
+            <input type="text" id="favAmount" inputmode="decimal" value="${escapeHtml(amountValue)}" placeholder="Leave blank for any amount" autocomplete="off">
           </label>
           <label class="field">
             <span class="field__label">Category</span>
-            <select id="expCategory" required>${categoryOptionsHtml('')}</select>
+            <select id="favCategory" required>${categoryOptionsHtml(isMissingCat ? '' : (existing ? existing.category : ''))}</select>
           </label>
           <label class="field">
             <span class="field__label">Merchant (optional)</span>
             <div class="field__row">
-              <select id="expMerchant">${merchantOptionsHtml('', '')}</select>
-              <button type="button" class="btn btn--outline merchant-add-btn" data-action="addMerchantInline" data-target="expMerchant" aria-label="Add new merchant">+</button>
+              <select id="favMerchant">${merchantOptionsHtml(existingMerchant, existingMerchant)}</select>
+              <button type="button" class="btn btn--outline merchant-add-btn" data-action="addMerchantInline" data-target="favMerchant" aria-label="Add new merchant">+</button>
             </div>
           </label>
           <label class="field">
             <span class="field__label">Note (optional)</span>
-            <textarea id="expNote" rows="2" maxlength="500" placeholder="Add a note&hellip;"></textarea>
+            <textarea id="favNote" rows="2" maxlength="500" placeholder="Add a default note&hellip;">${escapeHtml(existing ? (existing.note || '') : '')}</textarea>
           </label>
           <div class="form-actions">
-            <button type="button" class="btn btn--ghost" data-action="goBack">Cancel</button>
+            ${isEdit ? `<button type="button" class="btn btn--danger" id="deleteFavBtn">Delete</button>` : ''}
+            <button type="button" class="btn btn--ghost" id="cancelFavBtn">Cancel</button>
             <button type="submit" class="btn btn--primary">Save</button>
           </div>
         </form>`,
       afterRender() {
-        const amtInput = document.getElementById('expAmount');
-        if (amtInput) {
-          amtInput.focus();
-          amtInput.select();
-        }
-        const form = document.getElementById('expenseForm');
+        const form = document.getElementById('favoriteForm');
         const guard = createSubmitGuard(form);
         form.addEventListener('submit', (e) => {
           e.preventDefault();
           if (!guard.lock()) return;
-          const date = document.getElementById('expDate').value;
-          const amount = document.getElementById('expAmount').value;
-          const category = document.getElementById('expCategory').value;
-          const merchant = document.getElementById('expMerchant').value;
-          const note = document.getElementById('expNote').value;
-          const res = Store.addExpense({ date, amount, category, merchant, note });
+          const payload = {
+            name: document.getElementById('favName').value,
+            amount: document.getElementById('favAmount').value,
+            category: document.getElementById('favCategory').value,
+            merchant: document.getElementById('favMerchant').value,
+            note: document.getElementById('favNote').value
+          };
+          const res = isEdit ? Store.updateFavorite(existing.id, payload) : Store.addFavorite(payload);
           if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
-          showToast(res.warning || 'Expense saved.', !!res.warning);
-          goHome();
+          showToast(res.warning || (isEdit ? 'Favorite updated.' : 'Favorite saved.'), !!res.warning);
+          goBack();
         });
+        document.getElementById('cancelFavBtn').addEventListener('click', () => {
+          if (guard.isLocked()) return;
+          goBack();
+        });
+        const delBtn = document.getElementById('deleteFavBtn');
+        if (delBtn && existing) {
+          delBtn.addEventListener('click', async () => {
+            if (!guard.lock()) return;
+            const confirmed = await showConfirm(
+              `Delete favorite "${existing.name}"? Saved expenses will not be affected.`,
+              { danger: true, yesLabel: 'Delete' }
+            );
+            if (!confirmed) { guard.unlock(); return; }
+            const res = Store.deleteFavorite(existing.id);
+            if (!res.ok) { guard.unlock(); showToast(res.error, true); return; }
+            showToast(res.deleted === false ? 'Favorite already deleted.' : 'Favorite deleted.');
+            goBack();
+          });
+        }
+      }
+    };
+  },
+
+  recurringManage() {
+    const today = Store.todayISO();
+    const presets = Store.getRecurringPresets();
+    const dueItems = Store.getDueRecurringPresets(today);
+    const dueIds = new Set(dueItems.map(r => r.id));
+    const upcomingItems = presets.filter(r => !r.paused && !dueIds.has(r.id));
+    const pausedItems = presets.filter(r => r.paused);
+    const selectableSet = new Set(Store.getSelectableCategories());
+    const freqLabel = (f) => f === 'weekly' ? 'Weekly' : (f === 'yearly' ? 'Yearly' : 'Monthly');
+
+    const renderCard = (r, mode) => {
+      const hasActiveCat = Boolean(r.category && selectableSet.has(r.category));
+      const catMeta = hasActiveCat
+        ? escapeHtml(r.category)
+        : '<span class="fav-manage-row__warn">Category removed &mdash; tap to update</span>';
+      const merchMeta = r.merchant ? ` &middot; ${escapeHtml(r.merchant)}` : '';
+      const dueBadge = mode === 'due'
+        ? `<span class="rec-card__badge rec-card__badge--due">Due ${escapeHtml(formatDateDisplay(r.nextDueDate))} &middot; ${freqLabel(r.frequency)}</span>`
+        : `<span class="rec-card__badge">${mode === 'paused' ? 'Paused &middot; ' : ''}Next: ${escapeHtml(formatDateDisplay(r.nextDueDate))} &middot; ${freqLabel(r.frequency)}</span>`;
+      const actionsHtml = mode === 'due'
+        ? `<button type="button" class="btn btn--primary" data-action="recordRecurring" data-id="${escapeHtml(r.id)}">Record</button>
+           <button type="button" class="btn btn--ghost" data-action="skipRecurring" data-id="${escapeHtml(r.id)}">Skip</button>`
+        : (mode === 'paused'
+          ? `<button type="button" class="btn btn--outline" data-action="toggleRecurringPause" data-id="${escapeHtml(r.id)}" data-paused="false">Resume</button>`
+          : `<button type="button" class="btn btn--ghost" data-action="toggleRecurringPause" data-id="${escapeHtml(r.id)}" data-paused="true">Pause</button>`);
+      return `
+        <li class="rec-card${mode === 'due' ? ' rec-card--due' : ''}">
+          <button type="button" class="rec-card__main" data-action="nav" data-view="recurringForm" data-id="${escapeHtml(r.id)}">
+            <span class="rec-card__top">
+              <span class="fav-manage-row__name">${escapeHtml(r.name)}</span>
+              <span class="rec-card__amt">${formatTHB(r.amount)}</span>
+            </span>
+            <span class="fav-manage-row__meta">${catMeta}${merchMeta}</span>
+            ${dueBadge}
+          </button>
+          <div class="rec-card__actions">${actionsHtml}</div>
+        </li>`;
+    };
+
+    return {
+      title: 'Recurring Expenses',
+      back: true,
+      html: `
+        <button type="button" class="btn btn--primary home-add-cta" data-action="nav" data-view="recurringForm">
+          <span class="home-add-cta__plus" aria-hidden="true">+</span>
+          <span>New Recurring</span>
+        </button>
+        <p class="section-hint">Due bills are checked when you open the app (iOS PWAs cannot run background jobs while closed). Nothing is recorded automatically without your confirmation.</p>
+        ${presets.length === 0 ? `<div class="empty-state">No recurring expense presets yet. Add rent, phone bills, or subscriptions to track due dates.</div>` : `
+          ${dueItems.length ? `<section class="backup-section"><h2 class="section-title">Due Now</h2><ul class="rec-list">${dueItems.map(r => renderCard(r, 'due')).join('')}</ul></section>` : ''}
+          ${upcomingItems.length ? `<section class="backup-section"><h2 class="section-title">Upcoming</h2><ul class="rec-list">${upcomingItems.map(r => renderCard(r, 'upcoming')).join('')}</ul></section>` : ''}
+          ${pausedItems.length ? `<section class="backup-section"><h2 class="section-title">Paused</h2><ul class="rec-list">${pausedItems.map(r => renderCard(r, 'paused')).join('')}</ul></section>` : ''}
+        `}`
+    };
+  },
+
+  recurringForm(p) {
+    const isEdit = Boolean(p && p.id);
+    const existing = isEdit ? Store.getRecurringPresets().find(r => r.id === p.id) : null;
+    if (isEdit && !existing) {
+      return {
+        title: 'Edit Recurring',
+        back: true,
+        html: `<div class="empty-state">This recurring preset no longer exists.</div>`
+      };
+    }
+    const today = Store.todayISO();
+    const selectableCategories = Store.getSelectableCategories();
+    const isMissingCat = Boolean(existing && (!existing.category || !selectableCategories.includes(existing.category)));
+    const amountValue = existing
+      ? (existing.amount % 1 === 0 ? String(existing.amount) : existing.amount.toFixed(2))
+      : '';
+    const existingMerchant = existing ? (existing.merchant || '') : '';
+    const freq = existing ? existing.frequency : 'monthly';
+    const nextDue = existing ? existing.nextDueDate : today;
+    return {
+      title: isEdit ? 'Edit Recurring' : 'New Recurring',
+      back: true,
+      html: `
+        <form class="form" id="recurringForm" novalidate>
+          ${renderFormErrorHtml()}
+          ${isMissingCat ? `<div class="section-hint" role="note">This preset's previous category was removed. Choose an active category before saving.</div>` : ''}
+          <label class="field">
+            <span class="field__label">Name</span>
+            <input type="text" id="recName" maxlength="100" value="${escapeHtml(existing ? existing.name : '')}" placeholder="e.g. Internet, Rent, Spotify" required>
+          </label>
+          <label class="field">
+            <span class="field__label">Expected Amount (THB)</span>
+            <input type="text" id="recAmount" inputmode="decimal" value="${escapeHtml(amountValue)}" placeholder="0.00" autocomplete="off" required>
+          </label>
+          <label class="field">
+            <span class="field__label">Frequency</span>
+            <select id="recFrequency" required>
+              <option value="weekly"${freq === 'weekly' ? ' selected' : ''}>Weekly</option>
+              <option value="monthly"${freq === 'monthly' ? ' selected' : ''}>Monthly</option>
+              <option value="yearly"${freq === 'yearly' ? ' selected' : ''}>Yearly</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label">Next Due Date</span>
+            <input type="date" id="recNextDue" value="${escapeHtml(nextDue)}" required>
+          </label>
+          <label class="field">
+            <span class="field__label">Category</span>
+            <select id="recCategory" required>${categoryOptionsHtml(isMissingCat ? '' : (existing ? existing.category : ''))}</select>
+          </label>
+          <label class="field">
+            <span class="field__label">Merchant (optional)</span>
+            <div class="field__row">
+              <select id="recMerchant">${merchantOptionsHtml(existingMerchant, existingMerchant)}</select>
+              <button type="button" class="btn btn--outline merchant-add-btn" data-action="addMerchantInline" data-target="recMerchant" aria-label="Add new merchant">+</button>
+            </div>
+          </label>
+          <label class="field">
+            <span class="field__label">Note (optional)</span>
+            <textarea id="recNote" rows="2" maxlength="500" placeholder="Add a default note&hellip;">${escapeHtml(existing ? (existing.note || '') : '')}</textarea>
+          </label>
+          <div class="form-actions">
+            ${isEdit ? `<button type="button" class="btn btn--danger" id="deleteRecBtn">Delete</button>` : ''}
+            <button type="button" class="btn btn--ghost" id="cancelRecBtn">Cancel</button>
+            <button type="submit" class="btn btn--primary">Save</button>
+          </div>
+        </form>`,
+      afterRender() {
+        const form = document.getElementById('recurringForm');
+        const guard = createSubmitGuard(form);
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          if (!guard.lock()) return;
+          const payload = {
+            name: document.getElementById('recName').value,
+            amount: document.getElementById('recAmount').value,
+            frequency: document.getElementById('recFrequency').value,
+            nextDueDate: document.getElementById('recNextDue').value,
+            category: document.getElementById('recCategory').value,
+            merchant: document.getElementById('recMerchant').value,
+            note: document.getElementById('recNote').value
+          };
+          const res = isEdit ? Store.updateRecurringPreset(existing.id, payload) : Store.addRecurringPreset(payload);
+          if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
+          showToast(res.warning || (isEdit ? 'Recurring preset updated.' : 'Recurring preset saved.'), !!res.warning);
+          goBack();
+        });
+        document.getElementById('cancelRecBtn').addEventListener('click', () => {
+          if (guard.isLocked()) return;
+          goBack();
+        });
+        const delBtn = document.getElementById('deleteRecBtn');
+        if (delBtn && existing) {
+          delBtn.addEventListener('click', async () => {
+            if (!guard.lock()) return;
+            const confirmed = await showConfirm(
+              `Delete recurring preset "${existing.name}"? Previously saved expenses will not be affected.`,
+              { danger: true, yesLabel: 'Delete' }
+            );
+            if (!confirmed) { guard.unlock(); return; }
+            const res = Store.deleteRecurringPreset(existing.id);
+            if (!res.ok) { guard.unlock(); showToast(res.error, true); return; }
+            showToast(res.deleted === false ? 'Recurring preset already deleted.' : 'Recurring preset deleted.');
+            goBack();
+          });
+        }
       }
     };
   },
@@ -841,7 +1953,38 @@ const Screens = {
               <span>Delete Merchant</span><span class="chev">&#8250;</span>
             </button>
           </nav>
+        </section>
+        <section class="backup-section">
+          <h2 class="section-title">Category Suggestions</h2>
+          <nav class="menu-list">
+            <button class="menu-item" data-action="nav" data-view="categoryRulesManage">
+              <span>Learned Category Rules</span><span class="chev">&#8250;</span>
+            </button>
+          </nav>
         </section>`
+    };
+  },
+
+  categoryRulesManage() {
+    const rules = Store.getCategoryRules();
+    return {
+      title: 'Learned Category Rules',
+      back: true,
+      html: rules.length ? `
+        <p class="section-hint">Saving an expense with a merchant remembers its category preference locally. Removing a rule does not change past expenses.</p>
+        <ul class="fav-manage-list">
+          ${rules.map(r => `
+            <li class="rule-row">
+              <div class="rule-row__info">
+                <span class="fav-manage-row__name">${escapeHtml(r.merchant)}</span>
+                <span class="fav-manage-row__meta">&rarr; ${escapeHtml(r.category)}</span>
+              </div>
+              <button type="button" class="btn btn--danger rule-row__remove" data-action="deleteCategoryRule" data-merchant="${escapeHtml(r.merchant)}" aria-label="Remove rule for ${escapeHtml(r.merchant)}">Remove</button>
+            </li>`).join('')}
+        </ul>
+        <div class="form-actions rule-clear-actions">
+          <button type="button" class="btn btn--danger" data-action="clearCategoryRules">Clear All Rules</button>
+        </div>` : `<div class="empty-state">No learned category rules yet. Saving an expense with a merchant automatically remembers its category here.</div>`
     };
   },
 
@@ -1281,7 +2424,8 @@ const Screens = {
           </label>
           <label class="field">
             <span class="field__label">Expense (THB)</span>
-            <input type="number" id="editAmount" inputmode="decimal" step="0.01" min="0.01" value="${escapeHtml(record.amount)}" required>
+            <input type="text" id="editAmount" inputmode="decimal" autocomplete="off" spellcheck="false" value="${escapeHtml(record.amount)}" required>
+            <div id="editAmountPreview" class="amount-preview" aria-live="polite" hidden></div>
           </label>
           <label class="field">
             <span class="field__label">Category</span>
@@ -1307,6 +2451,14 @@ const Screens = {
       afterRender() {
         const form = document.getElementById('expenseEditForm');
         const guard = createSubmitGuard(form);
+        const editAmtInput = document.getElementById('editAmount');
+        const editAmtPreview = document.getElementById('editAmountPreview');
+        if (editAmtInput && editAmtPreview) {
+          editAmtInput.addEventListener('input', () => {
+            clearFormError();
+            updateAmountPreview(editAmtInput, editAmtPreview, null);
+          });
+        }
         const catSelect = document.getElementById('editCategory');
         const saveBtn = document.getElementById('editSaveBtn');
         if (isOrphan && catSelect && saveBtn) {
@@ -1320,12 +2472,21 @@ const Screens = {
           e.preventDefault();
           if (!guard.lock()) return;
           const date = document.getElementById('editDate').value;
-          const amount = document.getElementById('editAmount').value;
+          const rawAmount = document.getElementById('editAmount').value;
+          let amount = rawAmount;
+          if (AmountCalc.hasOperator(rawAmount)) {
+            const calc = AmountCalc.evaluate(rawAmount);
+            if (!calc.ok) { guard.unlock(); showFormError(calc.error); return; }
+            amount = calc.formatted;
+          }
           const category = document.getElementById('editCategory').value;
           const merchant = document.getElementById('editMerchant').value;
           const note = document.getElementById('editNote').value;
           const res = Store.updateExpense(record.id, { date, amount, category, merchant, note });
           if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
+          if (merchant && merchant.trim()) {
+            Store.setCategoryRule(merchant.trim(), category);
+          }
           showToast(res.warning || 'Expense updated.', !!res.warning);
           goBack();
         });
@@ -1352,6 +2513,12 @@ const Screens = {
       back: true,
       html: `
         <nav class="menu-list">
+          <button class="menu-item" data-action="nav" data-view="spendingInsights">
+            <span>Spending Insights</span><span class="chev">&#8250;</span>
+          </button>
+          <button class="menu-item" data-action="nav" data-view="calendarView">
+            <span>Calendar View</span><span class="chev">&#8250;</span>
+          </button>
           <button class="menu-item" data-action="displayToday" data-mode="display">
             <span>Display Today</span><span class="chev">&#8250;</span>
           </button>
@@ -1371,6 +2538,190 @@ const Screens = {
             <span>Save to CSV</span><span class="chev">&#8250;</span>
           </button>
         </nav>`
+    };
+  },
+
+  spendingInsights(p) {
+    const month = isValidIsoMonthString(p && p.month) ? p.month : Store.currentMonthISO();
+    const prevMonth = Store.getPreviousMonthISO(month);
+    const nextMonth = nextMonthISO(month);
+    const insights = Store.getSpendingInsights(month);
+    const periodStart = `${month}-01`;
+    const periodEnd = lastDayOfMonthISO(month);
+    const maxCatTotal = insights.categories.length ? insights.categories[0].total : 1;
+
+    const deltaHtml = insights.prevTotal > 0
+      ? `<div class="insight-delta">
+          ${escapeHtml(formatSignedTHB(insights.deltaAmount))}
+          (${insights.deltaPercent > 0 ? '+' : ''}${escapeHtml(insights.deltaPercent)}%)
+          vs ${escapeHtml(monthLabel(prevMonth))} (${escapeHtml(formatTHB(insights.prevTotal))})
+        </div>`
+      : `<div class="insight-delta">No expenses in ${escapeHtml(monthLabel(prevMonth))}.</div>`;
+
+    return {
+      title: 'Spending Insights',
+      back: true,
+      html: `
+        <div class="month-nav-bar">
+          <button type="button" class="btn btn--ghost month-nav-btn" data-action="shiftInsightsMonth" data-month="${escapeHtml(prevMonth)}" aria-label="Previous month">&#8592;</button>
+          <input type="month" id="insightsMonthPicker" class="month-nav-picker" value="${escapeHtml(month)}" aria-label="Select insights month">
+          <button type="button" class="btn btn--ghost month-nav-btn" data-action="shiftInsightsMonth" data-month="${escapeHtml(nextMonth)}" aria-label="Next month">&#8594;</button>
+        </div>
+        <div class="period-label">${escapeHtml(monthLabel(month))} vs ${escapeHtml(monthLabel(prevMonth))} &middot; THB</div>
+        <button type="button" class="insight-summary-card" data-action="nav" data-view="expensesList" data-month="${escapeHtml(month)}">
+          <div class="insight-summary-card__top">
+            <span class="insight-summary-card__label">Total Spent (THB)</span>
+            <span class="insight-summary-card__count">${insights.count} item${insights.count === 1 ? '' : 's'}</span>
+          </div>
+          <div class="insight-summary-card__value">${formatTHB(insights.currentTotal)}</div>
+          ${deltaHtml}
+        </button>
+        ${insights.count === 0 ? `<div class="empty-state">No expenses recorded in ${escapeHtml(monthLabel(month))}.</div>` : `
+          ${insights.notableChanges.length ? `
+          <section class="backup-section">
+            <h2 class="section-title">Notable Changes</h2>
+            <p class="section-hint">Categories changing by at least &#3647;500 and 20% compared to ${escapeHtml(monthLabel(prevMonth))}.</p>
+            <ul class="insight-cat-list">
+              ${insights.notableChanges.map(c => `
+                <li>
+                  <button type="button" class="insight-change-row" data-action="nav" data-view="filteredExpenses" data-start="${escapeHtml(periodStart)}" data-end="${escapeHtml(periodEnd)}" data-category="${escapeHtml(c.category)}">
+                    <span class="insight-cat-row__name">${escapeHtml(c.category)}</span>
+                    <span class="insight-change-row__delta">${escapeHtml(formatSignedTHB(c.deltaAmount))} (${c.deltaPercent > 0 ? '+' : ''}${escapeHtml(c.deltaPercent)}%)</span>
+                  </button>
+                </li>`).join('')}
+            </ul>
+          </section>` : ''}
+          <section class="backup-section">
+            <h2 class="section-title">By Category</h2>
+            <ul class="insight-cat-list">
+              ${insights.categories.map(r => `
+                <li>
+                  <button type="button" class="insight-cat-row" data-action="nav" data-view="filteredExpenses" data-start="${escapeHtml(periodStart)}" data-end="${escapeHtml(periodEnd)}" data-category="${escapeHtml(r.category)}">
+                    <span class="insight-cat-row__top">
+                      <span class="insight-cat-row__name">${escapeHtml(r.category)}</span>
+                      <span class="insight-cat-row__amt">${formatTHB(r.total)} <span class="insight-cat-row__share">(${escapeHtml(r.sharePercent)}%)</span></span>
+                    </span>
+                    <progress class="insight-bar" value="${escapeHtml(r.total)}" max="${escapeHtml(maxCatTotal || 1)}" aria-hidden="true"></progress>
+                  </button>
+                </li>`).join('')}
+            </ul>
+          </section>
+          <section class="backup-section">
+            <h2 class="section-title">Largest Expenses</h2>
+            <ul class="expense-list">
+              ${insights.largestExpenses.map(e => `
+                <li><button type="button" class="expense-row" data-action="nav" data-view="expenseEdit" data-id="${escapeHtml(e.id)}">
+                  <span class="expense-row__main">
+                    <span class="expense-row__cat">${escapeHtml(e.category)}${e.merchant ? ` <span class="expense-row__merchant">&middot; ${escapeHtml(e.merchant)}</span>` : ''}</span>
+                    <span class="expense-row__date">${formatDateDisplay(e.date)}</span>
+                    ${e.note ? `<span class="expense-row__note">${escapeHtml(e.note)}</span>` : ''}
+                  </span>
+                  <span class="expense-row__amt">${formatTHB(e.amount)}</span>
+                </button></li>`).join('')}
+            </ul>
+          </section>
+        `}`,
+      afterRender() {
+        const picker = document.getElementById('insightsMonthPicker');
+        if (picker) {
+          picker.addEventListener('change', (e) => {
+            if (isValidIsoMonthString(e.target.value)) {
+              replaceTop('spendingInsights', { month: e.target.value });
+            }
+          });
+        }
+      }
+    };
+  },
+
+  calendarView(p) {
+    const today = Store.todayISO();
+    const month = isValidIsoMonthString(p && p.month) ? p.month : Store.currentMonthISO();
+    const prevMonth = Store.getPreviousMonthISO(month);
+    const nextMonth = nextMonthISO(month);
+    const cal = Store.getCalendarMonthSummary(month);
+    const activeDates = Object.keys(cal.days).sort();
+
+    let selectedDate = '';
+    if (p && isValidIsoDateString(p.selectedDate) && p.selectedDate.slice(0, 7) === month) {
+      selectedDate = p.selectedDate;
+    } else if (today.slice(0, 7) === month) {
+      selectedDate = today;
+    } else if (activeDates.length) {
+      selectedDate = activeDates[activeDates.length - 1];
+    } else {
+      selectedDate = `${month}-01`;
+    }
+
+    const [y, m] = month.split('-').map(Number);
+    const firstDate = new Date(0);
+    firstDate.setHours(0, 0, 0, 0);
+    firstDate.setFullYear(y, m - 1, 1);
+    const firstWeekday = firstDate.getDay();
+    const daysInMonth = Number(lastDayOfMonthISO(month).split('-')[2]);
+
+    const spacers = Array.from({ length: firstWeekday }, () => '<div class="cal-spacer" aria-hidden="true"></div>').join('');
+    const dayCells = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${month}-${String(d).padStart(2, '0')}`;
+      const info = cal.days[iso];
+      const isToday = iso === today;
+      const isSelected = iso === selectedDate;
+      const classes = ['cal-day'];
+      if (info) classes.push('cal-day--has-spend');
+      if (isToday) classes.push('cal-day--today');
+      if (isSelected) classes.push('cal-day--selected');
+      const aria = info
+        ? `${formatDateDisplay(iso)}: ${formatTHB(info.total)}, ${info.count} expense${info.count === 1 ? '' : 's'}`
+        : `${formatDateDisplay(iso)}: no expenses`;
+      dayCells.push(
+        `<button type="button" class="${classes.join(' ')}" data-action="selectCalendarDay" data-date="${escapeHtml(iso)}" aria-pressed="${isSelected ? 'true' : 'false'}" aria-label="${escapeHtml(aria)}">` +
+          `<span class="cal-day__num">${d}</span>` +
+          (info ? `<span class="cal-day__meta" aria-hidden="true">&bull;${escapeHtml(formatCompactTHB(info.total))}</span>` : '') +
+        `</button>`
+      );
+    }
+
+    const dayItems = Store.getExpensesForDate(selectedDate);
+    const dayTotal = Store.grandTotal(dayItems);
+
+    return {
+      title: 'Calendar View',
+      back: true,
+      html: `
+        <div class="month-nav-bar">
+          <button type="button" class="btn btn--ghost month-nav-btn" data-action="shiftCalendarMonth" data-month="${escapeHtml(prevMonth)}" aria-label="Previous month">&#8592;</button>
+          <div class="month-nav-title">
+            <div class="month-nav-title__month">${escapeHtml(monthLabel(month))}</div>
+            <div class="month-nav-title__total">${formatTHB(cal.monthTotal)} &middot; ${cal.count} item${cal.count === 1 ? '' : 's'}</div>
+          </div>
+          <button type="button" class="btn btn--ghost month-nav-btn" data-action="shiftCalendarMonth" data-month="${escapeHtml(nextMonth)}" aria-label="Next month">&#8594;</button>
+        </div>
+        <div class="cal-card">
+          <div class="cal-weekdays" aria-hidden="true">
+            <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+          </div>
+          <div class="cal-grid" role="group" aria-label="${escapeHtml(monthLabel(month))} expenses calendar">
+            ${spacers}${dayCells.join('')}
+          </div>
+        </div>
+        <section class="cal-day-panel" id="calendarDayPanel" aria-labelledby="calendarDayTitle">
+          <div class="cal-day-panel__header">
+            <h2 class="section-title" id="calendarDayTitle">${escapeHtml(formatDateDisplay(selectedDate))}</h2>
+            <span class="cal-day-panel__total">${formatTHB(dayTotal)}</span>
+          </div>
+          ${dayItems.length ? `
+          <ul class="expense-list">
+            ${dayItems.map(e => `
+              <li><button type="button" class="expense-row ${e.date === today ? 'expense-row--today' : ''}" data-action="nav" data-view="expenseEdit" data-id="${escapeHtml(e.id)}">
+                <span class="expense-row__main">
+                  <span class="expense-row__cat">${escapeHtml(e.category)}${e.merchant ? ` <span class="expense-row__merchant">&middot; ${escapeHtml(e.merchant)}</span>` : ''}</span>
+                  ${e.note ? `<span class="expense-row__note">${escapeHtml(e.note)}</span>` : ''}
+                </span>
+                <span class="expense-row__amt">${formatTHB(e.amount)}</span>
+              </button></li>`).join('')}
+          </ul>` : `<div class="empty-state">No expenses on ${escapeHtml(formatDateDisplay(selectedDate))}.</div>`}
+        </section>`
     };
   },
 
@@ -1868,6 +3219,29 @@ async function handleAction(actionEl) {
     return;
   }
 
+  if (action === 'shiftInsightsMonth') {
+    const targetMonth = actionEl.dataset.month;
+    if (!isValidIsoMonthString(targetMonth)) return;
+    replaceTop('spendingInsights', { month: targetMonth });
+    return;
+  }
+
+  if (action === 'shiftCalendarMonth') {
+    const targetMonth = actionEl.dataset.month;
+    if (!isValidIsoMonthString(targetMonth)) return;
+    replaceTop('calendarView', { month: targetMonth });
+    return;
+  }
+
+  if (action === 'selectCalendarDay') {
+    const targetDate = actionEl.dataset.date;
+    if (!isValidIsoDateString(targetDate)) return;
+    topScreen().selectedDate = targetDate;
+    syncBrowserHistory(true);
+    render();
+    return;
+  }
+
   if (action === 'exportCSVChoice') {
     const { start, end, csvtype, returnto } = actionEl.dataset;
     if (csvtype === 'both') {
@@ -1934,6 +3308,261 @@ async function handleAction(actionEl) {
     return;
   }
 
+  if (action === 'applyFavorite') {
+    const favId = actionEl.dataset.id;
+    const fav = Store.getFavorites().find(f => f.id === favId);
+    if (!fav) {
+      showToast('Favorite preset not found.', true);
+      return;
+    }
+    const amtInput = document.getElementById('expAmount');
+    const catSelect = document.getElementById('expCategory');
+    const merchSelect = document.getElementById('expMerchant');
+    const noteInput = document.getElementById('expNote');
+    if (amtInput) {
+      amtInput.value = typeof fav.amount === 'number'
+        ? (fav.amount % 1 === 0 ? String(fav.amount) : fav.amount.toFixed(2))
+        : '';
+    }
+    let needsCategoryWarning = false;
+    if (catSelect) {
+      const hasActiveCat = Boolean(fav.category && Store.getSelectableCategories().includes(fav.category));
+      if (hasActiveCat) {
+        catSelect.value = fav.category;
+        addExpenseSuggestionState.manualChosen = true;
+      } else {
+        catSelect.value = '';
+        needsCategoryWarning = true;
+      }
+    }
+    if (merchSelect) {
+      const merchName = fav.merchant || '';
+      if (merchName && !Store.merchantExists(merchName)) {
+        merchSelect.innerHTML = merchantOptionsHtml(merchName, merchName);
+      }
+      merchSelect.value = merchName;
+    }
+    if (noteInput) {
+      noteInput.value = fav.note || '';
+    }
+    Array.from(appEl.querySelectorAll('.fav-chip')).forEach(btn => {
+      const active = btn.dataset.id === favId;
+      btn.classList.toggle('fav-chip--active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    clearFormError();
+    syncAddExpenseControls();
+    refreshCategorySuggestion();
+    if (needsCategoryWarning) {
+      showToast('Favorite applied. Choose a category before saving.');
+    }
+    return;
+  }
+
+  if (action === 'moveFavorite') {
+    const res = Store.moveFavorite(actionEl.dataset.id, actionEl.dataset.dir);
+    if (!res.ok) { showToast(res.error, true); return; }
+    if (res.moved) render();
+    return;
+  }
+
+  if (action === 'addSuggestedFavorite') {
+    const res = Store.addFavorite({
+      name: actionEl.dataset.name,
+      amount: actionEl.dataset.amount,
+      category: actionEl.dataset.category,
+      merchant: actionEl.dataset.merchant || '',
+      note: ''
+    });
+    if (!res.ok) { showToast(res.error, true); return; }
+    showToast(res.warning || 'Favorite added.', !!res.warning);
+    render();
+    return;
+  }
+
+  if (action === 'keypadKey') {
+    const amtInput = document.getElementById('expAmount');
+    if (!amtInput || amtInput.disabled) return;
+    const key = actionEl.dataset.key;
+    if (key === '=') {
+      if (AmountCalc.hasOperator(amtInput.value)) {
+        const calc = AmountCalc.evaluate(amtInput.value);
+        if (!calc.ok) {
+          showFormError(calc.error);
+          syncAddExpenseControls();
+          return;
+        }
+        amtInput.value = calc.formatted;
+      }
+      clearFormError();
+      syncAddExpenseControls();
+      return;
+    }
+    amtInput.value = AmountCalc.applyKeypadKey(amtInput.value, key);
+    clearFormError();
+    syncAddExpenseControls();
+    return;
+  }
+
+  if (action === 'chooseSlipFile') {
+    const input = document.getElementById('slipFileInput');
+    if (input) input.click();
+    return;
+  }
+
+  if (action === 'cancelSlipOcr') {
+    cancelActiveSlipOcr();
+    const progress = document.getElementById('slipOcrProgress');
+    if (progress) {
+      progress.value = 0;
+      progress.hidden = true;
+    }
+    const cancelBtn = document.getElementById('slipCancelOcrBtn');
+    if (cancelBtn) cancelBtn.hidden = true;
+    const panel = document.getElementById('slipPreviewPanel');
+    const hintEl = document.getElementById('slipPrivacyHint');
+    if (hintEl && panel && !panel.hidden) hintEl.hidden = false;
+    const status = document.getElementById('slipPreviewStatus');
+    if (status) status.textContent = 'Slip reading cancelled. Review the slip above and enter Date & Amount manually.';
+    return;
+  }
+
+  if (action === 'clearSlipPreview') {
+    clearSlipPreviewUI();
+    return;
+  }
+
+  if (action === 'parseQuickEntry') {
+    applyQuickEntryParse();
+    return;
+  }
+
+  if (action === 'clearQuickEntry') {
+    const nlInput = document.getElementById('nlQuickInput');
+    const nlClearBtn = document.getElementById('nlClearBtn');
+    const nlFeedback = document.getElementById('nlParseFeedback');
+    if (nlInput) nlInput.value = '';
+    if (nlClearBtn) nlClearBtn.hidden = true;
+    if (nlFeedback) {
+      nlFeedback.textContent = '';
+      nlFeedback.classList.remove('nl-feedback--warn');
+      nlFeedback.hidden = true;
+    }
+    return;
+  }
+
+  if (action === 'clearAmount') {
+    const amtInput = document.getElementById('expAmount');
+    if (!amtInput || amtInput.disabled) return;
+    amtInput.value = '';
+    clearFormError();
+    syncAddExpenseControls();
+    return;
+  }
+
+  if (action === 'setAddDate') {
+    const dateInput = document.getElementById('expDate');
+    const nextDate = actionEl.dataset.date;
+    if (!dateInput || !isValidIsoDateString(nextDate)) return;
+    dateInput.value = nextDate;
+    clearFormError();
+    syncAddExpenseControls();
+    return;
+  }
+
+  if (action === 'selectCategory') {
+    const catSelect = document.getElementById('expCategory');
+    const category = actionEl.dataset.category;
+    if (!catSelect || !category) return;
+    catSelect.value = category;
+    addExpenseSuggestionState.manualChosen = true;
+    clearFormError();
+    syncAddExpenseControls();
+    refreshCategorySuggestion();
+    return;
+  }
+
+  if (action === 'acceptCategorySuggestion') {
+    const catSelect = document.getElementById('expCategory');
+    const suggested = addExpenseSuggestionState.suggestedCategory;
+    if (!catSelect || !suggested) return;
+    if (!Store.getSelectableCategories().includes(suggested)) return;
+    catSelect.value = suggested;
+    addExpenseSuggestionState.manualChosen = true;
+    clearFormError();
+    syncAddExpenseControls();
+    refreshCategorySuggestion();
+    return;
+  }
+
+  if (action === 'dismissCategorySuggestion') {
+    const merchEl = document.getElementById('expMerchant');
+    const noteEl = document.getElementById('expNote');
+    const suggested = addExpenseSuggestionState.suggestedCategory;
+    if (suggested) {
+      addExpenseSuggestionState.dismissedKey = `${merchEl ? merchEl.value : ''}|${noteEl ? noteEl.value : ''}|${suggested}`;
+    }
+    const banner = document.getElementById('catSuggestion');
+    if (banner) banner.hidden = true;
+    return;
+  }
+
+  if (action === 'deleteCategoryRule') {
+    const merchant = actionEl.dataset.merchant;
+    const res = Store.deleteCategoryRule(merchant);
+    if (!res.ok) { showToast(res.error, true); return; }
+    showToast(res.deleted ? 'Category rule removed.' : 'Rule already removed.');
+    render();
+    return;
+  }
+
+  if (action === 'clearCategoryRules') {
+    if (asyncActionInFlight) return;
+    asyncActionInFlight = true;
+    const confirmed = await showConfirm('Clear all learned category rules? Past expenses will not be changed.', { danger: true, yesLabel: 'Clear all' });
+    if (!confirmed) { asyncActionInFlight = false; return; }
+    const res = Store.clearCategoryRules();
+    asyncActionInFlight = false;
+    if (!res.ok) { showToast(res.error, true); return; }
+    showToast('Category rules cleared.');
+    render();
+    return;
+  }
+
+  if (action === 'recordRecurring') {
+    const rec = Store.getRecurringPresets().find(r => r.id === actionEl.dataset.id);
+    if (!rec) { showToast('Recurring preset not found.', true); return; }
+    navigate('addExpense', { recurringId: rec.id, recurringDueDate: rec.nextDueDate });
+    return;
+  }
+
+  if (action === 'skipRecurring') {
+    if (asyncActionInFlight) return;
+    const rec = Store.getRecurringPresets().find(r => r.id === actionEl.dataset.id);
+    if (!rec) { showToast('Recurring preset not found.', true); return; }
+    asyncActionInFlight = true;
+    const confirmed = await showConfirm(
+      `Skip "${rec.name}" due ${formatDateDisplay(rec.nextDueDate)} and move to the next period?`,
+      { yesLabel: 'Skip' }
+    );
+    if (!confirmed) { asyncActionInFlight = false; return; }
+    const res = Store.skipRecurringPeriod(rec.id);
+    asyncActionInFlight = false;
+    if (!res.ok) { showToast(res.error, true); return; }
+    showToast(`Skipped to ${formatDateDisplay(res.record.nextDueDate)}.`);
+    render();
+    return;
+  }
+
+  if (action === 'toggleRecurringPause') {
+    const paused = actionEl.dataset.paused === 'true';
+    const res = Store.setRecurringPaused(actionEl.dataset.id, paused);
+    if (!res.ok) { showToast(res.error, true); return; }
+    showToast(paused ? 'Recurring preset paused.' : 'Recurring preset resumed.');
+    render();
+    return;
+  }
+
   if (action === 'addMerchantInline') {
     const targetId = actionEl.dataset.target;
     const selectEl = document.getElementById(targetId);
@@ -1944,6 +3573,10 @@ async function handleAction(actionEl) {
         showToast('Merchant added.');
         selectEl.innerHTML = merchantOptionsHtml(newName, newName);
         selectEl.value = newName;
+        if (targetId === 'expMerchant') {
+          syncAddExpenseControls();
+          refreshCategorySuggestion();
+        }
       } else {
         showToast(res.error, true);
       }
@@ -2013,6 +3646,7 @@ function hasTransientUi() {
 
 function renderUnbatched() {
   cancelPendingSearchHistory();
+  releaseActiveSlipPreview();
   asyncActionInFlight = false;
   // A route change must not leave a modal promise pending or its key listener attached.
   closeActiveModal(false);
@@ -2090,6 +3724,14 @@ window.onStoreUpdated = function () {
   }
   render();
 };
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || hasTransientUi()) return;
+    const view = topScreen().view;
+    if (view === 'home' || view === 'recurringManage') render();
+  });
+}
 
 bootstrapRouterHistory();
 render();
