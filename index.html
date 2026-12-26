@@ -27,6 +27,11 @@
   <h1 id="pageTitle" tabindex="-1">Expenses</h1>
   <button id="searchBtn" class="search-btn" aria-label="Search">🔍</button>
   <button id="homeBtn" class="home-btn" aria-label="Home">🏠</button>
+  <div id="headerAddActions" class="header-add-actions" hidden>
+    <button type="button" id="importSlipBtn" class="header-action-btn header-action-btn--pill" data-action="openSlipAction" aria-label="Import Bank Slip">Slip</button>
+    <button type="button" id="quickTypeOpenBtn" class="header-action-btn" data-action="openQuickTypeSheet" aria-label="Quick type">&#9889;</button>
+    <button type="button" id="addMoreMenuBtn" class="header-action-btn" data-action="openAddMoreSheet" aria-label="More options" aria-haspopup="dialog">&#8943;</button>
+  </div>
 </header>
 
 <main id="app" class="app-main"></main>

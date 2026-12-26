@@ -25,7 +25,7 @@ Currency: THB. Target: mobile Safari (iPhone home screen install).
 expense_tracker/
 ├── index.html            # App shell, meta tags, script loader
 ├── manifest.json         # PWA manifest (standalone, icons, theme)
-├── service-worker.js     # Offline cache (key: expense-tracker-v42)
+├── service-worker.js     # Offline cache (key: expense-tracker-v43)
 ├── css/
 │   └── style.css         # Mobile-first styles, CSS variables, BEM-ish
 ├── js/
@@ -138,8 +138,8 @@ node test/test-sw.js
 
 ## Release and PWA Conventions
 
-- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v13.0`).
-- The Service Worker cache revision is independent (`expense-tracker-v42`).
+- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v13.1`).
+- The Service Worker cache revision is independent (`expense-tracker-v43`).
   Increment it whenever an app-shell asset or Service Worker caching behavior changes.
 - Cache cleanup and Force Update must remain scoped to the `expense-tracker-` cache
   namespace and this app's Service Worker registration; do not clear origin-wide caches
@@ -167,7 +167,10 @@ node test/test-sw.js
 - Keep interactive touch targets at least 48 × 48 CSS pixels where applicable;
   `.home-version` preserves its 24px visual height with an expanded 48 × 48px
   transparent hit area (`::after`). Summary Category and Merchant links are
-  intentional compact exceptions at 40px and 36px respectively.
+  intentional compact exceptions at 40px and 36px respectively. On the
+  single-screen `Add Expense` view, `.meta-pill` (44px) and `.fav-chip` (36px)
+  are intentional compact exceptions to keep the amount, categories, keypad,
+  and Save bar visible without scrolling.
 - Search month fields stack vertically on narrow screens and return to a row at
   the 480px breakpoint; preserve this responsive behavior.
 - Summary merchant names use 15px text; merchant amounts retain their own table

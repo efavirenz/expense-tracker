@@ -107,8 +107,8 @@ Two things were added during planning review, both agreed on beforehand:
 
 ## Release and cache versions
 
-The home-screen label is the user-facing application release (`v13.0`). The
-Service Worker cache name (`expense-tracker-v42`) is an independent cache
+The home-screen label is the user-facing application release (`v13.1`). The
+Service Worker cache name (`expense-tracker-v43`) is an independent cache
 revision, not a second spelling of the application version. Increment the cache
 revision whenever an app-shell asset or Service Worker caching behavior changes;
 update the app version when publishing a user-facing release.
@@ -119,14 +119,23 @@ update the app version when publishing a user-facing release.
 - Search month filters stack vertically on narrow mobile screens and display side by side at viewport widths of 480px or more.
 - Summary Category links use a compact 40px minimum height and Merchant links
   use 36px. Merchant names remain 15px, supporting Merchant-row text remains
-  13px, and amount typography remains separate. These Summary links are compact
-  exceptions; other interactive controls retain 48px minimum targets where
-  applicable.
+  13px, and amount typography remains separate. On the single-screen **Add
+  Expense** view, `.meta-pill` (44px) and `.fav-chip` (36px) are intentional
+  compact exceptions to keep the amount, categories, keypad, and Save bar
+  visible without scrolling. Other interactive controls retain 48px minimum
+  targets where applicable.
 - The app-shell CSP does not use `unsafe-inline`: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' data: blob:; style-src 'self'; style-src-attr 'none'; img-src 'self' data: blob:; base-uri 'none'; object-src 'none'; form-action 'none';`. (`frame-ancestors` cannot be set via `<meta>` on static GitHub Pages hosting.) Validate theme preview/save and main UI flows in browser DevTools after CSP changes.
 - The default accent (`#0866CB`) remains unchanged; users can choose any valid `#RRGGBB` accent color freely in Change color or backup imports without a 4.5:1 white-text contrast restriction.
 - The Home version badge stays visually 24px tall while expanding its transparent hit target to 48 × 48 CSS pixels. Tapping it checks online status, shows a confirmation dialog, and probes server reachability before clearing cached assets.
 
 ## Changelog
+
+**v13.1 — Single-Screen Add Expense UX/UI Redesign**
+- **Fixed `100dvh` Zero-Scroll Add Expense Layout**: Rebuilt **Add Expense** as a single-screen flex column keeping the amount, categories, keypad, and Save bar visible simultaneously without page scrolling. Added a borderless 2-line hero amount display (muted expression line above live tabular-nums result, `inputmode="none"` backing input, truncation preserved e.g. `140/3` → `46.66`, long-press `⌫` clears all) and a docked 4×4 soft-styled keypad with a 1/3 `+ Another` and 2/3 solid-blue `Save Expense` bar.
+- **Compact Header Swap on Add Expense**: Moved **Slip**, **⚡** (Quick Type), and **⋯** (Options: Search, Home, Manage favorites, `+ Add favorite`) into the Add Expense header while keeping the standard header on all other screens.
+- **Meta Row, Favorites Strip & 4×2 Category Grid**: Combined Date and Merchant/Note into one compact row (`[Today ▾]` + `[+ Merchant / Note]`), switched Favorites to a horizontal name-only pill strip (hidden when empty), and replaced stacked chips + `<select>` with a 4×2 text-only category grid (7 frequent + `More…` sheet). Leading `.` is stripped for display only (stored category names stay intact), selected non-top-7 categories appear highlighted on `More…`, and `prefs.lastCategory` remains pre-selected on open.
+- **Live Save Guard & CSP-Safe Bottom Sheets**: Disabled `Save Expense` and `+ Another` whenever the amount is empty, incomplete (e.g. `200+`), division by zero, non-positive, or category is empty/unselectable (including immediately after `+ Another` resets the form). Moved Date, Merchant/Note, All Categories, Quick Type, Bank Slip preview/OCR, and Options into 6 CSP-safe bottom sheets using `visualViewport` to update `--sheet-kb-offset` for iOS keyboards.
+- Updated user-facing release label to `v13.1`; Service Worker cache revision advanced to `expense-tracker-v43`.
 
 **v13.0 — Fast Entry, Local Intelligence, Insights & On-Device Thai Bank Slip OCR**
 - **Add Expense Redesign & In-App Calculator Keypad**: Elevated primary `+ Add Expense` CTA on Home, single-screen THB amount hero (`inputmode="none"`), custom 4×4 numeric + operator keypad (`+ − × ÷ =`) with exact `BigInt` rational math and truncation (no rounding up/down) for expression results exceeding 2 decimals, `Today`/`Yesterday` quick date pills, quick category chips synced with `<select>`, and collapsible `More details` (Merchant + Note).

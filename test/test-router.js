@@ -148,6 +148,10 @@ function createHarness(options = {}) {
   const backBtn = reg('backBtn', 'button');
   const searchBtn = reg('searchBtn', 'button');
   const homeBtn = reg('homeBtn', 'button');
+  const headerAddActions = reg('headerAddActions', 'div');
+  const importSlipBtn = reg('importSlipBtn', 'button');
+  const quickTypeOpenBtn = reg('quickTypeOpenBtn', 'button');
+  const addMoreMenuBtn = reg('addMoreMenuBtn', 'button');
   const toastEl = reg('toast', 'div');
   const modalRoot = reg('modalRoot', 'div');
   const headerEl = new FakeElement('header');
@@ -161,7 +165,7 @@ function createHarness(options = {}) {
   const syncAppDom = () => {
     formButtons = [];
     // Clear previous screen-local IDs (keep shell IDs).
-    const keep = new Set(['app', 'pageTitle', 'backBtn', 'searchBtn', 'homeBtn', 'toast', 'modalRoot']);
+    const keep = new Set(['app', 'pageTitle', 'backBtn', 'searchBtn', 'homeBtn', 'headerAddActions', 'importSlipBtn', 'quickTypeOpenBtn', 'addMoreMenuBtn', 'toast', 'modalRoot']);
     for (const k of Array.from(elements.keys())) {
       if (!keep.has(k)) elements.delete(k);
     }
@@ -358,6 +362,13 @@ function createHarness(options = {}) {
     titleEl,
     toastEl,
     backBtn,
+    searchBtn,
+    homeBtn,
+    headerEl,
+    headerAddActions,
+    importSlipBtn,
+    quickTypeOpenBtn,
+    addMoreMenuBtn,
     searchBtn,
     homeBtn,
     downloads,
@@ -617,7 +628,7 @@ console.log('--- Running Router & UI Tests ---');
   h.clickAction('nav', { view: 'addExpense' });
   assert(h.titleEl.textContent === 'Add Expense', 'Step 1: Add Expense screen opens from Home');
   assert(h.appEl.innerHTML.includes('id="amountNumpad"'), 'Step 1: Add Expense renders in-app numeric keypad');
-  assert(h.appEl.innerHTML.includes('id="moreDetails"') && h.appEl.innerHTML.includes('<details'), 'Step 1: Optional fields are placed inside collapsible More details');
+  assert(h.appEl.innerHTML.includes('id="detailsSheet"') && h.appEl.innerHTML.includes('id="detailsSheetBtn"'), 'Step 1: Optional fields are placed inside Merchant & Note bottom sheet');
   assert(h.getEl('expAmountClear').hidden === true, 'Step 1: Clear amount button is hidden when amount is empty');
 
   // Keypad input: leading zero replacement, decimal guard, 2-decimal cap, backspace, clear
@@ -678,7 +689,7 @@ console.log('--- Running Router & UI Tests ---');
   const h = createHarness();
   assert(h.appEl.innerHTML.includes('data-view="favoritesManage"'), 'Step 2: Home shows Quick Favorites menu item');
   h.clickAction('nav', { view: 'addExpense' });
-  assert(h.appEl.innerHTML.includes('+ Add your first favorite'), 'Step 2: Add Expense shows empty favorites action when none exist');
+  assert(!h.appEl.innerHTML.includes('class="fav-strip"') && h.appEl.innerHTML.includes('+ Add favorite'), 'Step 2: Add Expense hides empty favorites strip and exposes + Add favorite in options sheet');
 
   // Create two favorites through favoriteForm
   h.clickAction('nav', { view: 'favoriteForm' });
@@ -968,7 +979,7 @@ console.log('--- Running Router & UI Tests ---');
 {
   const h = createHarness();
   h.clickAction('nav', { view: 'addExpense' });
-  assert(h.appEl.innerHTML.includes('id="quickNlDetails"') && h.appEl.innerHTML.includes('id="nlQuickInput"'), 'Step 7: Add Expense renders optional Quick type bar');
+  assert(h.appEl.innerHTML.includes('id="quickTypeSheet"') && h.appEl.innerHTML.includes('id="nlQuickInput"'), 'Step 7: Add Expense renders optional Quick Type bottom sheet');
 
   const today = h.Store.todayISO();
   const [ty, tm, td] = today.split('-').map(Number);
@@ -1116,7 +1127,7 @@ console.log('--- Running Router & UI Tests ---');
 (async () => {
   const h = createHarness();
   h.clickAction('nav', { view: 'addExpense' });
-  assert(h.appEl.innerHTML.includes('id="importSlipBtn"') && h.appEl.innerHTML.includes('accept="image/*"'), 'Step 11: Add Expense renders Import Bank Slip button and gallery file input');
+  assert(Boolean(h.getEl('importSlipBtn')) && h.appEl.innerHTML.includes('id="slipFileInput"') && h.appEl.innerHTML.includes('accept="image/*"'), 'Step 11: Add Expense renders Import Bank Slip header button and gallery file input');
   assert(h.getEl('slipPrivacyHint').hidden === true, 'Slip privacy hint is hidden before import');
 
   // Preserve unsaved form data across validation errors and cancel
@@ -1263,6 +1274,80 @@ console.log('--- Running Router & UI Tests ---');
   h.SlipOCR.extractSlipData = origExtract;
   h.SlipOCR.cancelActiveOcr = origCancel;
   h.clearTimers();
+
+  // 25. Single-screen Add Expense layout, header swap, Save disable guard, leading-dot display, sheets & CSP
+  {
+    const h2 = createHarness();
+    h2.Store.addCategory('.Coffee');
+    h2.Store.setPreferences({ lastCategory: '.Coffee' });
+
+    // On Home, standard header shown
+    assert(!h2.document.body.classList.contains('is-add-expense-view'), 'Add UX: Home does not apply single-screen body class');
+    assert(h2.headerAddActions.hidden === true && h2.searchBtn.hidden === false, 'Add UX: Home shows standard header controls');
+
+    // Open Add Expense: header swap + single-screen classes + zero inline styles
+    h2.clickAction('nav', { view: 'addExpense' });
+    assert(h2.document.body.classList.contains('is-add-expense-view'), 'Add UX: Add Expense applies single-screen body class');
+    assert(h2.headerEl.classList.contains('app-header--add-expense') && h2.appEl.classList.contains('app-main--add-expense'), 'Add UX: Add Expense applies compact header and main classes');
+    assert(h2.headerAddActions.hidden === false && h2.searchBtn.hidden === true && h2.homeBtn.hidden === true, 'Add UX: Add Expense swaps header to Slip/Quick/More');
+    assert(!/\bstyle\s*=/.test(h2.appEl.innerHTML), 'Add UX: Add Expense HTML has zero inline style attributes');
+
+    // prefs.lastCategory pre-selected on open, leading dot stripped for display only
+    assert(h2.getEl('expCategory').value === '.Coffee', 'Add UX: prefs.lastCategory is pre-selected on open');
+    assert(h2.getEl('catMoreBtn').textContent === 'Coffee' && h2.getEl('catMoreBtn').classList.contains('cat-chip--selected'), 'Add UX: non-top-7 selected category shows stripped display label on More button');
+    assert(h2.Store.getCategories().includes('.Coffee'), 'Add UX: stored category name keeps leading dot');
+
+    // Save disabled when amount empty, incomplete, div-by-zero, or non-positive
+    assert(h2.getEl('addSaveBtn').disabled === true && h2.getEl('addSaveAnotherBtn').disabled === true, 'Add UX: Save and + Another disabled when amount is empty');
+    for (const k of ['2', '0', '0', '+']) h2.clickAction('keypadKey', { key: k });
+    assert(h2.getEl('addSaveBtn').disabled === true && h2.getEl('addSaveAnotherBtn').disabled === true, 'Add UX: Save disabled for incomplete expression 200+');
+    h2.clickAction('clearAmount');
+    h2.getEl('expAmount').value = '100/0';
+    h2.getEl('expAmount').dispatchEvent({ type: 'input' });
+    assert(h2.getEl('addSaveBtn').disabled === true, 'Add UX: Save disabled for division by zero');
+    h2.getEl('expAmount').value = '50-100';
+    h2.getEl('expAmount').dispatchEvent({ type: 'input' });
+    assert(h2.getEl('addSaveBtn').disabled === true, 'Add UX: Save disabled for non-positive result');
+
+    // Valid expression with truncation: 140/3 -> 46.66
+    h2.getEl('expAmount').value = '140/3';
+    h2.getEl('expAmount').dispatchEvent({ type: 'input' });
+    assert(h2.getEl('expAmountExpr').hidden === false && h2.getEl('expAmountExpr').textContent === '140/3', 'Add UX: expression line shows 140/3');
+    assert(h2.getEl('expAmountDisplay').textContent === '46.66', 'Add UX: hero display truncates 140/3 to 46.66');
+    assert(h2.getEl('addSaveBtn').disabled === false && h2.getEl('addSaveAnotherBtn').disabled === false, 'Add UX: Save and + Another enabled for valid expression + category');
+
+    // Disabled when category empty
+    h2.getEl('expCategory').value = '';
+    h2.getEl('expCategory').dispatchEvent({ type: 'change' });
+    assert(h2.getEl('addSaveBtn').disabled === true, 'Add UX: Save disabled when category is empty');
+    h2.getEl('expCategory').value = '.Coffee';
+    h2.getEl('expCategory').dispatchEvent({ type: 'change' });
+    assert(h2.getEl('addSaveBtn').disabled === false, 'Add UX: Save re-enabled when category restored');
+
+    // Bottom sheets open/close cleanly
+    for (const [act, sheetId] of [
+      ['openDateSheet', 'dateSheet'],
+      ['openDetailsSheet', 'detailsSheet'],
+      ['openCategorySheet', 'categorySheet'],
+      ['openQuickTypeSheet', 'quickTypeSheet'],
+      ['openAddMoreSheet', 'addMoreSheet']
+    ]) {
+      h2.clickAction(act);
+      assert(h2.getEl(sheetId).hidden === false, `Add UX: ${act} opens #${sheetId}`);
+      h2.clickAction('closeSheet');
+      assert(h2.getEl(sheetId).hidden === true, `Add UX: closeSheet closes #${sheetId}`);
+    }
+
+    // + Another saves record, clears amount, and disables Save again
+    h2.getEl('addSaveAnotherBtn').click();
+    assert(h2.Store.getExpenses().length === 1 && h2.Store.getExpenses()[0].amount === 46.66, 'Add UX: + Another persists truncated 46.66 expense');
+    assert(h2.getEl('expAmount').value === '' && h2.getEl('addSaveBtn').disabled === true && h2.getEl('addSaveAnotherBtn').disabled === true, 'Add UX: + Another clears amount and disables Save buttons');
+
+    // Navigating away cleans up Add Expense classes and header swap
+    h2.clickAction('goHome');
+    assert(!h2.document.body.classList.contains('is-add-expense-view') && h2.headerAddActions.hidden === true && h2.searchBtn.hidden === false, 'Add UX: navigating Home restores standard layout and header');
+    h2.clearTimers();
+  }
 
   console.log('\n-----------------------------------');
   console.log(`Router Test Results: ${passedTests}/${totalTests} passed, ${failedTests} failed.`);

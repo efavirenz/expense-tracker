@@ -122,11 +122,11 @@ function createSwEnv({ failUrls = [], existingCaches = [] } = {}) {
   // 4. Activate removes only outdated expense-tracker- caches
   {
     const env = createSwEnv({
-      existingCaches: ['expense-tracker-v38', 'expense-tracker-v39', 'expense-tracker-v42', 'other-app-v1']
+      existingCaches: ['expense-tracker-v41', 'expense-tracker-v42', 'expense-tracker-v43', 'other-app-v1']
     });
     await env.runActivate();
-    assert(env.deletedCaches.includes('expense-tracker-v38') && env.deletedCaches.includes('expense-tracker-v39'), 'Activate deletes old expense-tracker caches');
-    assert(!env.deletedCaches.includes('expense-tracker-v42'), 'Activate retains current cache expense-tracker-v42');
+    assert(env.deletedCaches.includes('expense-tracker-v41') && env.deletedCaches.includes('expense-tracker-v42'), 'Activate deletes old expense-tracker caches');
+    assert(!env.deletedCaches.includes('expense-tracker-v43'), 'Activate retains current cache expense-tracker-v43');
     assert(!env.deletedCaches.includes('other-app-v1'), 'Activate never deletes unrelated origin caches');
   }
 

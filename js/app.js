@@ -7,7 +7,7 @@
 Store.init();
 
 // APP_VERSION is the user-facing release label; CACHE_NAME has an independent cache revision.
-const APP_VERSION = 'v13.0';
+const APP_VERSION = 'v13.1';
 
 const appEl = document.getElementById('app');
 const titleEl = document.getElementById('pageTitle');
@@ -15,8 +15,12 @@ const headerEl = document.querySelector('.app-header');
 const backBtn = document.getElementById('backBtn');
 const searchBtn = document.getElementById('searchBtn');
 const homeBtn = document.getElementById('homeBtn');
+const headerAddActions = document.getElementById('headerAddActions');
 const toastEl = document.getElementById('toast');
 const modalRoot = document.getElementById('modalRoot');
+
+let activeAddExpenseCleanup = null;
+let addExpenseGuard = null;
 
 let toastTimer = null;
 let pendingUndo = null;
@@ -328,6 +332,69 @@ function clearSlipPreviewUI() {
     errEl.textContent = '';
     errEl.hidden = true;
   }
+  updateSlipHeaderIndicator();
+}
+
+const ADD_EXPENSE_SHEET_IDS = ['dateSheet', 'detailsSheet', 'categorySheet', 'quickTypeSheet', 'slipSheet', 'addMoreSheet'];
+const shortDateDisplayFmt = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+
+function formatCategoryChipLabel(name) {
+  const raw = String(name || '');
+  const stripped = raw.replace(/^\.+\s*/, '');
+  return stripped || raw;
+}
+
+function formatCompactDateLabel(iso) {
+  if (!isValidIsoDateString(iso)) return 'Date';
+  if (iso === Store.todayISO()) return 'Today';
+  if (iso === yesterdayISO()) return 'Yesterday';
+  const [y, m, d] = iso.split('-').map(Number);
+  const date = new Date(0);
+  date.setHours(0, 0, 0, 0);
+  date.setFullYear(y, m - 1, d);
+  if (!Number.isFinite(date.getTime())) return formatDateDisplay(iso) || iso;
+  return shortDateDisplayFmt.format(date);
+}
+
+function isAddExpenseSubmittable() {
+  const amtInput = document.getElementById('expAmount');
+  const catSelect = document.getElementById('expCategory');
+  const dateInput = document.getElementById('expDate');
+  const rawAmount = amtInput ? String(amtInput.value ?? '').trim() : '';
+  if (!rawAmount) return false;
+  const calc = AmountCalc.evaluate(rawAmount);
+  if (!calc.ok) return false;
+  const category = catSelect ? catSelect.value : '';
+  if (!category || !Store.getSelectableCategories().includes(category)) return false;
+  const date = dateInput ? dateInput.value : '';
+  if (!isValidIsoDateString(date) || date > Store.todayISO()) return false;
+  return true;
+}
+
+function closeAllAddSheets() {
+  ADD_EXPENSE_SHEET_IDS.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.hidden = true;
+  });
+}
+
+function openAddSheet(sheetId, focusElId) {
+  closeAllAddSheets();
+  const sheet = document.getElementById(sheetId);
+  if (!sheet) return;
+  sheet.hidden = false;
+  if (focusElId) {
+    const focusEl = document.getElementById(focusElId);
+    if (focusEl && typeof focusEl.focus === 'function') {
+      try { focusEl.focus(); } catch (error) { /* ignore */ }
+    }
+  }
+}
+
+function updateSlipHeaderIndicator() {
+  const importBtn = document.getElementById('importSlipBtn');
+  if (!importBtn) return;
+  importBtn.classList.toggle('header-action-btn--active', Boolean(activeSlipPreview));
 }
 
 let addExpenseSuggestionState = {
@@ -442,6 +509,10 @@ function applyQuickEntryParse() {
   feedbackEl.textContent = parts.join(' ');
   feedbackEl.classList.toggle('nl-feedback--warn', hasWarn);
   feedbackEl.hidden = parts.length === 0;
+  if (parsed.ok && !hasWarn && (!parsed.missing || parsed.missing.length === 0)) {
+    closeAllAddSheets();
+    showToast(parsed.detected && parsed.detected.length ? `Filled: ${parsed.detected.join(', ')}.` : 'Quick entry applied.');
+  }
 }
 
 function clearFormError() {
@@ -454,40 +525,147 @@ function clearFormError() {
 function syncAddExpenseControls() {
   const amtInput = document.getElementById('expAmount');
   const clearBtn = document.getElementById('expAmountClear');
-  if (amtInput && clearBtn) {
-    clearBtn.hidden = !amtInput.value;
+  const exprEl = document.getElementById('expAmountExpr');
+  const displayEl = document.getElementById('expAmountDisplay');
+  const previewEl = document.getElementById('expAmountPreview');
+  const evalBtn = document.getElementById('expAmountEval');
+  const rawAmt = amtInput ? String(amtInput.value ?? '').trim() : '';
+
+  if (clearBtn) {
+    clearBtn.hidden = !rawAmt;
   }
-  updateAmountPreview(
-    amtInput,
-    document.getElementById('expAmountPreview'),
-    document.getElementById('expAmountEval')
-  );
+  if (!rawAmt) {
+    if (exprEl) {
+      exprEl.textContent = '';
+      exprEl.hidden = true;
+    }
+    if (displayEl) {
+      displayEl.textContent = '0.00';
+      displayEl.classList.add('amount-hero__value--placeholder');
+      displayEl.classList.remove('amount-hero__value--error');
+    }
+    if (previewEl) {
+      previewEl.hidden = true;
+      previewEl.textContent = '';
+      previewEl.classList.remove('amount-preview--error', 'amount-preview--pending', 'amount-preview--sr');
+    }
+    if (evalBtn) evalBtn.hidden = true;
+  } else if (!AmountCalc.hasOperator(rawAmt)) {
+    if (exprEl) {
+      exprEl.textContent = '';
+      exprEl.hidden = true;
+    }
+    if (displayEl) {
+      displayEl.textContent = rawAmt;
+      displayEl.classList.remove('amount-hero__value--placeholder', 'amount-hero__value--error');
+    }
+    if (previewEl) {
+      previewEl.hidden = true;
+      previewEl.textContent = '';
+      previewEl.classList.remove('amount-preview--error', 'amount-preview--pending', 'amount-preview--sr');
+    }
+    if (evalBtn) evalBtn.hidden = true;
+  } else {
+    const res = AmountCalc.evaluate(rawAmt);
+    if (exprEl) {
+      exprEl.textContent = rawAmt;
+      exprEl.hidden = false;
+    }
+    if (previewEl) previewEl.hidden = false;
+    if (res.ok) {
+      if (displayEl) {
+        displayEl.textContent = thb.format(res.value);
+        displayEl.classList.remove('amount-hero__value--placeholder', 'amount-hero__value--error');
+      }
+      if (previewEl) {
+        previewEl.classList.remove('amount-preview--error', 'amount-preview--pending');
+        previewEl.classList.add('amount-preview--sr');
+        previewEl.textContent = '= ' + formatTHB(res.value);
+      }
+      if (evalBtn) evalBtn.hidden = false;
+    } else if (AmountCalc.isIncompleteExpression(rawAmt)) {
+      if (displayEl) {
+        displayEl.textContent = rawAmt;
+        displayEl.classList.remove('amount-hero__value--error');
+        displayEl.classList.add('amount-hero__value--placeholder');
+      }
+      if (previewEl) {
+        previewEl.classList.remove('amount-preview--error', 'amount-preview--sr');
+        previewEl.classList.add('amount-preview--pending');
+        previewEl.textContent = 'Finish calculation\u2026';
+      }
+      if (evalBtn) evalBtn.hidden = true;
+    } else {
+      if (displayEl) {
+        displayEl.textContent = '\u2014';
+        displayEl.classList.remove('amount-hero__value--placeholder');
+        displayEl.classList.add('amount-hero__value--error');
+      }
+      if (previewEl) {
+        previewEl.classList.remove('amount-preview--pending', 'amount-preview--sr');
+        previewEl.classList.add('amount-preview--error');
+        previewEl.textContent = res.error;
+      }
+      if (evalBtn) evalBtn.hidden = true;
+    }
+  }
+
   const dateInput = document.getElementById('expDate');
+  const dateLabelEl = document.getElementById('datePickerLabel');
   if (dateInput) {
     const selectedDate = dateInput.value;
+    if (dateLabelEl) dateLabelEl.textContent = formatCompactDateLabel(selectedDate);
     Array.from(appEl.querySelectorAll('.date-pill')).forEach(btn => {
       const active = btn.dataset.date === selectedDate;
       btn.classList.toggle('date-pill--active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
   }
+
   const catSelect = document.getElementById('expCategory');
+  const catMoreBtn = document.getElementById('catMoreBtn');
   if (catSelect) {
     const selectedCat = catSelect.value;
+    let matchedQuickChip = false;
     Array.from(appEl.querySelectorAll('.cat-chip')).forEach(btn => {
+      if (btn.id === 'catMoreBtn') return;
       const selected = btn.dataset.category === selectedCat && selectedCat !== '';
+      if (selected) matchedQuickChip = true;
       btn.classList.toggle('cat-chip--selected', selected);
       btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
     });
+    Array.from(appEl.querySelectorAll('.sheet-cat-btn')).forEach(btn => {
+      const selected = btn.dataset.category === selectedCat && selectedCat !== '';
+      btn.classList.toggle('sheet-cat-btn--selected', selected);
+      btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    });
+    if (catMoreBtn) {
+      const isHiddenSelected = Boolean(selectedCat && !matchedQuickChip && Store.getSelectableCategories().includes(selectedCat));
+      catMoreBtn.textContent = isHiddenSelected ? formatCategoryChipLabel(selectedCat) : 'More\u2026';
+      catMoreBtn.classList.toggle('cat-chip--selected', isHiddenSelected);
+      catMoreBtn.setAttribute('aria-pressed', isHiddenSelected ? 'true' : 'false');
+      catMoreBtn.setAttribute('aria-label', isHiddenSelected ? `Category ${selectedCat}. Open all categories` : 'More categories');
+    }
   }
+
   const badgeEl = document.getElementById('moreDetailsBadge');
+  const detailsBtn = document.getElementById('detailsSheetBtn');
   if (badgeEl) {
     const merchEl = document.getElementById('expMerchant');
     const noteEl = document.getElementById('expNote');
     const filled = [];
     if (merchEl && merchEl.value) filled.push(merchEl.value);
-    if (noteEl && noteEl.value.trim()) filled.push('Note');
-    badgeEl.textContent = filled.length ? filled.join(' · ') : '';
+    if (noteEl && noteEl.value.trim()) filled.push(noteEl.value.trim());
+    badgeEl.textContent = filled.length ? filled.join(' \u00B7 ') : '+ Merchant / Note';
+    if (detailsBtn) detailsBtn.classList.toggle('meta-pill--filled', filled.length > 0);
+  }
+
+  if (!addExpenseGuard || !addExpenseGuard.isLocked()) {
+    const canSave = isAddExpenseSubmittable();
+    const saveBtn = document.getElementById('addSaveBtn');
+    const saveAnotherBtn = document.getElementById('addSaveAnotherBtn');
+    if (saveBtn) saveBtn.disabled = !canSave;
+    if (saveAnotherBtn) saveAnotherBtn.disabled = !canSave;
   }
 }
 
@@ -1167,7 +1345,9 @@ const Screens = {
     const yesterday = yesterdayISO();
     const selectableCategories = Store.getSelectableCategories();
     const selectableSet = new Set(selectableCategories);
-    const quickCategories = Store.getFrequentCategories({ windowDays: 90, limit: 6 });
+    const quickLimit = selectableCategories.length <= 8 ? selectableCategories.length : 7;
+    const quickCategories = Store.getFrequentCategories({ windowDays: 90, limit: quickLimit });
+    const showMoreCategoryBtn = selectableCategories.length > quickCategories.length;
     const favorites = Store.getFavorites();
     const prefs = Store.getPreferences();
     const recurringPreset = (p && p.recurringId)
@@ -1194,104 +1374,109 @@ const Screens = {
       ? `<div class="fav-strip" role="group" aria-label="Favorite expense presets">
           ${favorites.map(f => {
             const hasActiveCat = Boolean(f.category && selectableSet.has(f.category));
-            const amtLabel = typeof f.amount === 'number' ? formatTHB(f.amount) : 'Any amount';
-            const catMeta = hasActiveCat
-              ? escapeHtml(f.category)
-              : '<span class="fav-chip__warn">Pick category</span>';
-            return `<button type="button" class="fav-chip" data-action="applyFavorite" data-id="${escapeHtml(f.id)}" aria-pressed="false">
-              <span class="fav-chip__name">${escapeHtml(f.name)}</span>
-              <span class="fav-chip__meta">${escapeHtml(amtLabel)} &middot; ${catMeta}</span>
-            </button>`;
+            const ariaLabel = hasActiveCat
+              ? f.name
+              : `${f.name} (Pick category)`;
+            return `<button type="button" class="fav-chip" data-action="applyFavorite" data-id="${escapeHtml(f.id)}" aria-pressed="false" aria-label="${escapeHtml(ariaLabel)}">${escapeHtml(f.name)}${hasActiveCat ? '' : '<span class="fav-chip__warn" aria-hidden="true"> !</span>'}</button>`;
           }).join('')}
         </div>`
-      : `<button type="button" class="favorites-empty" data-action="nav" data-view="favoriteForm">+ Add your first favorite</button>`;
+      : '';
     return {
       title: 'Add Expense',
       back: true,
       html: `
         <form class="form add-expense-form" id="expenseForm" novalidate>
           ${renderFormErrorHtml()}
-          ${recurringPreset ? `<div class="recurring-context-banner" role="note">Recording recurring: ${escapeHtml(recurringPreset.name)} (Due ${escapeHtml(formatDateDisplay(recurringDueDate))}) &mdash; adjust amount or details if needed, then tap Save.</div>` : ''}
-          <div class="favorites-bar">
-            <div class="favorites-bar__header">
-              <span class="field__label">Quick Favorites</span>
-              <button type="button" class="favorites-bar__manage" data-action="nav" data-view="favoritesManage">Manage</button>
-            </div>
-            ${favoritesHtml}
-          </div>
-          <details class="quick-nl" id="quickNlDetails">
-            <summary class="quick-nl__summary">Quick type (e.g. coffee 65, &#3585;&#3634;&#3649;&#3615; 65 &#3648;&#3617;&#3639;&#3656;&#3629;&#3623;&#3634;&#3609;)</summary>
-            <div class="quick-nl__body">
-              <div class="quick-nl__row">
-                <input type="text" id="nlQuickInput" class="quick-nl__input" maxlength="200" placeholder="e.g. lunch 120, &#3585;&#3634;&#3649;&#3615; 65 &#3648;&#3617;&#3639;&#3656;&#3629;&#3623;&#3634;&#3609;" autocomplete="off">
-                <button type="button" id="nlClearBtn" class="quick-nl__clear" data-action="clearQuickEntry" aria-label="Clear quick text" hidden>&times;</button>
-                <button type="button" id="nlParseBtn" class="btn btn--outline quick-nl__btn" data-action="parseQuickEntry">Fill</button>
-              </div>
-              <div id="nlParseFeedback" class="nl-feedback" role="status" aria-live="polite" hidden></div>
-            </div>
-          </details>
-          <div class="slip-import-section">
-            <div class="slip-import-bar">
-              <button type="button" class="btn btn--outline slip-import-btn" id="importSlipBtn" data-action="chooseSlipFile">Import Bank Slip</button>
-              <input type="file" id="slipFileInput" accept="image/*" hidden>
-            </div>
-            <div id="slipPrivacyHint" class="slip-import-hint" hidden>Pick a slip photo from your gallery. Stays on your device &mdash; never uploaded.</div>
-            <div id="slipImportError" class="form-error" role="alert" hidden></div>
-            <div id="slipPreviewPanel" class="slip-preview" hidden>
-              <img id="slipPreviewImg" class="slip-preview__img" alt="Selected bank slip preview">
-              <div class="slip-preview__body">
-                <div id="slipPreviewStatus" class="slip-preview__status" role="status" aria-live="polite"></div>
-                <progress id="slipOcrProgress" class="slip-preview__progress" value="0" max="100" hidden></progress>
-                <div class="slip-preview__actions">
-                  <button type="button" class="btn btn--outline" id="slipCancelOcrBtn" data-action="cancelSlipOcr" hidden>Cancel</button>
-                  <button type="button" class="btn btn--outline" data-action="chooseSlipFile">Replace</button>
-                  <button type="button" class="btn btn--ghost" id="slipClearBtn" data-action="clearSlipPreview">Remove</button>
-                </div>
-              </div>
-            </div>
-          </div>
+          ${recurringPreset ? `<div class="recurring-context-banner" role="note">Recording recurring: ${escapeHtml(recurringPreset.name)} (Due ${escapeHtml(formatDateDisplay(recurringDueDate))})</div>` : ''}
           <div class="amount-hero">
-            <span class="amount-hero__currency" aria-hidden="true">&#3647;</span>
-            <input type="text" id="expAmount" class="amount-hero__input" inputmode="none" autocomplete="off" spellcheck="false" value="${escapeHtml(initialAmount)}" placeholder="0.00" aria-label="Expense amount in THB" required>
-            <span class="amount-hero__code" aria-hidden="true">THB</span>
-            <button type="button" id="expAmountClear" class="amount-hero__clear" data-action="clearAmount" aria-label="Clear amount" hidden>&times;</button>
-          </div>
-          <div class="amount-preview-row">
-            <div id="expAmountPreview" class="amount-preview" aria-live="polite" hidden></div>
-            <button type="button" id="expAmountEval" class="btn btn--outline amount-eval-btn" data-action="keypadKey" data-key="=" aria-label="Apply calculated amount" hidden>=</button>
-          </div>
-          <div class="quick-date-row" role="group" aria-label="Expense date">
-            <button type="button" class="date-pill date-pill--active" id="dateTodayBtn" data-action="setAddDate" data-date="${escapeHtml(today)}" aria-pressed="true">Today</button>
-            <button type="button" class="date-pill" id="dateYesterdayBtn" data-action="setAddDate" data-date="${escapeHtml(yesterday)}" aria-pressed="false">Yesterday</button>
-            <input type="date" id="expDate" class="quick-date-row__input" value="${escapeHtml(initialDate)}" max="${escapeHtml(today)}" aria-label="Choose date" required>
-          </div>
-          <div class="add-section">
-            <div class="add-section__header">
-              <span class="field__label" id="expCategoryLabel">Category</span>
-              <span class="add-section__hint">Frequent picks &middot; all below</span>
+            <input type="text" id="expAmount" class="sr-only" inputmode="none" autocomplete="off" spellcheck="false" tabindex="-1" value="${escapeHtml(initialAmount)}" aria-label="Expense amount in THB" required>
+            <div class="amount-hero__top">
+              <div id="expAmountExpr" class="amount-hero__expr" hidden></div>
+              <div id="expAmountPreview" class="amount-preview" aria-live="polite" hidden></div>
+              <button type="button" id="expAmountEval" class="amount-eval-btn" data-action="keypadKey" data-key="=" aria-label="Apply calculated amount" hidden>=</button>
+              <button type="button" id="expAmountClear" class="amount-hero__clear" data-action="clearAmount" aria-label="Clear amount" hidden>&times;</button>
             </div>
-            <div id="catSuggestion" class="cat-suggestion" role="status" aria-live="polite" hidden>
-              <div class="cat-suggestion__text">
-                <div class="cat-suggestion__label" id="catSuggestionLabel"></div>
-                <div class="cat-suggestion__reason" id="catSuggestionReason"></div>
-              </div>
-              <div class="cat-suggestion__actions">
-                <button type="button" class="btn btn--outline cat-suggestion__apply" id="catSuggestionApplyBtn" data-action="acceptCategorySuggestion">Use</button>
-                <button type="button" class="cat-suggestion__dismiss" id="catSuggestionDismissBtn" data-action="dismissCategorySuggestion" aria-label="Dismiss suggestion">&times;</button>
-              </div>
+            <div class="amount-hero__main">
+              <span class="amount-hero__currency" aria-hidden="true">&#3647;</span>
+              <div id="expAmountDisplay" class="amount-hero__value amount-hero__value--placeholder" aria-live="polite">0.00</div>
             </div>
-            ${quickCategories.length ? `
-            <div class="cat-chips" role="group" aria-labelledby="expCategoryLabel">
-              ${quickCategories.map(c => `<button type="button" class="cat-chip" data-action="selectCategory" data-category="${escapeHtml(c)}" aria-pressed="false">${escapeHtml(c)}</button>`).join('')}
-            </div>` : ''}
-            <select id="expCategory" aria-label="All categories" required>${categoryOptionsHtml(initialCategory)}</select>
           </div>
-          <details class="more-details" id="moreDetails">
-            <summary class="more-details__summary">
-              <span class="more-details__title">More details</span>
-              <span class="more-details__badge" id="moreDetailsBadge"></span>
-            </summary>
-            <div class="more-details__body">
+          <div class="add-meta-row">
+            <button type="button" id="datePickerBtn" class="meta-pill meta-pill--date" data-action="openDateSheet" aria-haspopup="dialog">
+              <div id="datePickerLabel" class="meta-pill__text">${escapeHtml(formatCompactDateLabel(initialDate))}</div>
+              <span class="meta-pill__caret" aria-hidden="true">&#9662;</span>
+            </button>
+            <button type="button" id="detailsSheetBtn" class="meta-pill meta-pill--details" data-action="openDetailsSheet" aria-haspopup="dialog">
+              <div id="moreDetailsBadge" class="meta-pill__text">+ Merchant / Note</div>
+            </button>
+          </div>
+          ${favoritesHtml}
+          <div id="catSuggestion" class="cat-suggestion" role="status" aria-live="polite" hidden>
+            <div class="cat-suggestion__text">
+              <div class="cat-suggestion__label" id="catSuggestionLabel"></div>
+              <div class="cat-suggestion__reason" id="catSuggestionReason"></div>
+            </div>
+            <div class="cat-suggestion__actions">
+              <button type="button" class="btn btn--outline cat-suggestion__apply" id="catSuggestionApplyBtn" data-action="acceptCategorySuggestion">Use</button>
+              <button type="button" class="cat-suggestion__dismiss" id="catSuggestionDismissBtn" data-action="dismissCategorySuggestion" aria-label="Dismiss suggestion">&times;</button>
+            </div>
+          </div>
+          ${quickCategories.length ? `
+          <div class="cat-chips" role="group" aria-label="Categories">
+            ${quickCategories.map(c => `<button type="button" class="cat-chip" data-action="selectCategory" data-category="${escapeHtml(c)}" aria-pressed="false" title="${escapeHtml(c)}">${escapeHtml(formatCategoryChipLabel(c))}</button>`).join('')}
+            ${showMoreCategoryBtn ? `<button type="button" id="catMoreBtn" class="cat-chip cat-chip--more" data-action="openCategorySheet" aria-haspopup="dialog" aria-pressed="false">More&hellip;</button>` : ''}
+          </div>` : ''}
+          <select id="expCategory" hidden aria-label="All categories" required>${categoryOptionsHtml(initialCategory)}</select>
+          <div class="add-bottom-dock">
+            <div class="numpad" id="amountNumpad" role="group" aria-label="Amount keypad">
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="7">7</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="8">8</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="9">9</button>
+              <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="/" aria-label="Divide">&divide;</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="4">4</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="5">5</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="6">6</button>
+              <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="*" aria-label="Multiply">&times;</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="1">1</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="2">2</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="3">3</button>
+              <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="-" aria-label="Subtract">&minus;</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="." aria-label="Decimal point">.</button>
+              <button type="button" class="numpad__key" data-action="keypadKey" data-key="0">0</button>
+              <button type="button" id="keypadBackspaceBtn" class="numpad__key numpad__key--fn" data-action="keypadKey" data-key="backspace" aria-label="Backspace (hold to clear)">&#9003;</button>
+              <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="+" aria-label="Add">+</button>
+            </div>
+            <div class="form-actions add-expense-actions">
+              ${recurringPreset
+                ? `<button type="button" class="btn btn--ghost add-action-secondary" data-action="goBack">Cancel</button>`
+                : `<button type="button" class="btn btn--outline add-action-secondary" id="addSaveAnotherBtn">+ Another</button>`}
+              <button type="submit" class="btn btn--primary add-action-primary" id="addSaveBtn">Save Expense</button>
+            </div>
+          </div>
+          <input type="file" id="slipFileInput" accept="image/*" hidden>
+          <div id="dateSheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="dateSheetTitle" hidden>
+            <div class="sheet-card">
+              <div class="sheet-header">
+                <h2 id="dateSheetTitle" class="sheet-title">Expense Date</h2>
+                <button type="button" class="sheet-close" data-action="closeSheet" aria-label="Close">&times;</button>
+              </div>
+              <div class="sheet-date-pills" role="group" aria-label="Quick dates">
+                <button type="button" class="date-pill date-pill--active" id="dateTodayBtn" data-action="setAddDate" data-date="${escapeHtml(today)}" aria-pressed="true">Today</button>
+                <button type="button" class="date-pill" id="dateYesterdayBtn" data-action="setAddDate" data-date="${escapeHtml(yesterday)}" aria-pressed="false">Yesterday</button>
+              </div>
+              <label class="field">
+                <span class="field__label">Pick a date</span>
+                <input type="date" id="expDate" value="${escapeHtml(initialDate)}" max="${escapeHtml(today)}" aria-label="Choose date" required>
+              </label>
+              <button type="button" class="btn btn--primary" data-action="closeSheet">Done</button>
+            </div>
+          </div>
+          <div id="detailsSheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="detailsSheetTitle" hidden>
+            <div class="sheet-card">
+              <div class="sheet-header">
+                <h2 id="detailsSheetTitle" class="sheet-title">Merchant &amp; Note</h2>
+                <button type="button" class="btn btn--outline sheet-done-btn" data-action="closeSheet">Done</button>
+              </div>
               <label class="field">
                 <span class="field__label">Merchant (optional)</span>
                 <div class="field__row">
@@ -1301,33 +1486,70 @@ const Screens = {
               </label>
               <label class="field">
                 <span class="field__label">Note (optional)</span>
-                <textarea id="expNote" rows="2" maxlength="500" placeholder="Add a note&hellip;">${escapeHtml(initialNote)}</textarea>
+                <textarea id="expNote" rows="3" maxlength="500" placeholder="Add a note&hellip;">${escapeHtml(initialNote)}</textarea>
               </label>
             </div>
-          </details>
-          <div class="numpad" id="amountNumpad" role="group" aria-label="Amount keypad">
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="7">7</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="8">8</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="9">9</button>
-            <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="/" aria-label="Divide">&divide;</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="4">4</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="5">5</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="6">6</button>
-            <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="*" aria-label="Multiply">&times;</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="1">1</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="2">2</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="3">3</button>
-            <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="-" aria-label="Subtract">&minus;</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="." aria-label="Decimal point">.</button>
-            <button type="button" class="numpad__key" data-action="keypadKey" data-key="0">0</button>
-            <button type="button" class="numpad__key numpad__key--fn" data-action="keypadKey" data-key="backspace" aria-label="Backspace">&#9003;</button>
-            <button type="button" class="numpad__key numpad__key--op" data-action="keypadKey" data-key="+" aria-label="Add">+</button>
           </div>
-          <div class="form-actions add-expense-actions">
-            ${recurringPreset
-              ? `<button type="button" class="btn btn--ghost" data-action="goBack">Cancel</button>`
-              : `<button type="button" class="btn btn--outline" id="addSaveAnotherBtn">Save &amp; Another</button>`}
-            <button type="submit" class="btn btn--primary" id="addSaveBtn">Save Expense</button>
+          <div id="categorySheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="categorySheetTitle" hidden>
+            <div class="sheet-card">
+              <div class="sheet-header">
+                <h2 id="categorySheetTitle" class="sheet-title">All Categories</h2>
+                <button type="button" class="sheet-close" data-action="closeSheet" aria-label="Close">&times;</button>
+              </div>
+              <div class="sheet-cat-grid" role="group" aria-label="All categories">
+                ${selectableCategories.map(c => `<button type="button" class="sheet-cat-btn" data-action="selectCategory" data-category="${escapeHtml(c)}" aria-pressed="false" title="${escapeHtml(c)}">${escapeHtml(formatCategoryChipLabel(c))}</button>`).join('')}
+              </div>
+            </div>
+          </div>
+          <div id="quickTypeSheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="quickTypeSheetTitle" hidden>
+            <div class="sheet-card">
+              <div class="sheet-header">
+                <h2 id="quickTypeSheetTitle" class="sheet-title">Quick Type</h2>
+                <button type="button" class="sheet-close" data-action="closeSheet" aria-label="Close">&times;</button>
+              </div>
+              <div class="quick-nl__row">
+                <input type="text" id="nlQuickInput" class="quick-nl__input" maxlength="200" placeholder="e.g. coffee 65, &#3585;&#3634;&#3649;&#3615; 65 &#3648;&#3617;&#3639;&#3656;&#3629;&#3623;&#3634;&#3609;" autocomplete="off">
+                <button type="button" id="nlClearBtn" class="quick-nl__clear" data-action="clearQuickEntry" aria-label="Clear quick text" hidden>&times;</button>
+                <button type="button" id="nlParseBtn" class="btn btn--primary quick-nl__btn" data-action="parseQuickEntry">Fill</button>
+              </div>
+              <div id="nlParseFeedback" class="nl-feedback" role="status" aria-live="polite" hidden></div>
+            </div>
+          </div>
+          <div id="slipSheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="slipSheetTitle" hidden>
+            <div class="sheet-card">
+              <div class="sheet-header">
+                <h2 id="slipSheetTitle" class="sheet-title">Bank Slip</h2>
+                <button type="button" class="btn btn--outline sheet-done-btn" data-action="closeSheet">Done</button>
+              </div>
+              <div id="slipImportError" class="form-error" role="alert" hidden></div>
+              <div id="slipPreviewPanel" class="slip-preview" hidden>
+                <img id="slipPreviewImg" class="slip-preview__img" alt="Selected bank slip preview">
+                <div class="slip-preview__body">
+                  <div id="slipPreviewStatus" class="slip-preview__status" role="status" aria-live="polite"></div>
+                  <progress id="slipOcrProgress" class="slip-preview__progress" value="0" max="100" hidden></progress>
+                  <div class="slip-preview__actions">
+                    <button type="button" class="btn btn--outline" id="slipCancelOcrBtn" data-action="cancelSlipOcr" hidden>Cancel</button>
+                    <button type="button" class="btn btn--outline" data-action="chooseSlipFile">Replace</button>
+                    <button type="button" class="btn btn--ghost" id="slipClearBtn" data-action="clearSlipPreview">Remove</button>
+                  </div>
+                </div>
+              </div>
+              <div id="slipPrivacyHint" class="slip-import-hint" hidden>Stays on your device &mdash; never uploaded.</div>
+            </div>
+          </div>
+          <div id="addMoreSheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="addMoreSheetTitle" hidden>
+            <div class="sheet-card">
+              <div class="sheet-header">
+                <h2 id="addMoreSheetTitle" class="sheet-title">Options</h2>
+                <button type="button" class="sheet-close" data-action="closeSheet" aria-label="Close">&times;</button>
+              </div>
+              <div class="sheet-menu-list">
+                <button type="button" class="sheet-menu-btn" data-action="nav" data-view="searchExpenses">Search expenses</button>
+                <button type="button" class="sheet-menu-btn" data-action="goHome">Home</button>
+                <button type="button" class="sheet-menu-btn" data-action="nav" data-view="favoritesManage">Manage favorites</button>
+                <button type="button" class="sheet-menu-btn sheet-menu-btn--accent" data-action="nav" data-view="favoriteForm">+ Add favorite</button>
+              </div>
+            </div>
           </div>
         </form>`,
       afterRender() {
@@ -1338,6 +1560,93 @@ const Screens = {
         const merchSelect = document.getElementById('expMerchant');
         const noteInput = document.getElementById('expNote');
         const guard = createSubmitGuard(form);
+        addExpenseGuard = guard;
+
+        let longPressTimer = null;
+        let longPressTriggered = false;
+        const backspaceBtn = document.getElementById('keypadBackspaceBtn');
+        const clearLongPress = () => {
+          if (longPressTimer !== null) {
+            clearTimeout(longPressTimer);
+            longPressTimer = null;
+          }
+        };
+        if (backspaceBtn) {
+          backspaceBtn.addEventListener('pointerdown', () => {
+            clearLongPress();
+            longPressTriggered = false;
+            longPressTimer = setTimeout(() => {
+              longPressTimer = null;
+              longPressTriggered = true;
+              if (amtInput && !amtInput.disabled) {
+                amtInput.value = '';
+                clearFormError();
+                syncAddExpenseControls();
+              }
+            }, 500);
+          });
+          backspaceBtn.addEventListener('pointerup', clearLongPress);
+          backspaceBtn.addEventListener('pointerleave', clearLongPress);
+          backspaceBtn.addEventListener('pointercancel', clearLongPress);
+          backspaceBtn.addEventListener('click', (e) => {
+            if (longPressTriggered) {
+              longPressTriggered = false;
+              if (e && typeof e.preventDefault === 'function') e.preventDefault();
+              if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+            }
+          });
+        }
+
+        ADD_EXPENSE_SHEET_IDS.forEach((id) => {
+          const backdrop = document.getElementById(id);
+          if (backdrop) {
+            backdrop.addEventListener('click', (e) => {
+              if (e && e.target === backdrop) closeAllAddSheets();
+            });
+          }
+        });
+
+        const onEscapeKey = (e) => {
+          if (!e || e.key !== 'Escape') return;
+          const anyOpen = ADD_EXPENSE_SHEET_IDS.some((id) => {
+            const el = document.getElementById(id);
+            return el && !el.hidden;
+          });
+          if (anyOpen) {
+            if (typeof e.preventDefault === 'function') e.preventDefault();
+            closeAllAddSheets();
+          }
+        };
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('keydown', onEscapeKey);
+        }
+
+        const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+        const updateKbOffset = () => {
+          if (!vv || !document.documentElement || !document.documentElement.style || typeof document.documentElement.style.setProperty !== 'function') return;
+          const offset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+          document.documentElement.style.setProperty('--sheet-kb-offset', `${offset}px`);
+        };
+        if (vv && typeof vv.addEventListener === 'function') {
+          vv.addEventListener('resize', updateKbOffset);
+          vv.addEventListener('scroll', updateKbOffset);
+          updateKbOffset();
+        }
+
+        activeAddExpenseCleanup = () => {
+          clearLongPress();
+          if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('keydown', onEscapeKey);
+          }
+          if (vv && typeof vv.removeEventListener === 'function') {
+            vv.removeEventListener('resize', updateKbOffset);
+            vv.removeEventListener('scroll', updateKbOffset);
+          }
+          if (document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
+            document.documentElement.style.setProperty('--sheet-kb-offset', '0px');
+          }
+          if (addExpenseGuard === guard) addExpenseGuard = null;
+        };
 
         if (amtInput) {
           amtInput.addEventListener('input', () => {
@@ -1349,6 +1658,7 @@ const Screens = {
           dateInput.addEventListener('change', () => {
             clearFormError();
             syncAddExpenseControls();
+            closeAllAddSheets();
           });
         }
         if (catSelect) {
@@ -1370,24 +1680,12 @@ const Screens = {
             syncAddExpenseControls();
             refreshCategorySuggestion();
           });
-          noteInput.addEventListener('focus', () => {
-            if (form) form.classList.add('add-expense-form--note-focus');
-          });
-          noteInput.addEventListener('blur', () => {
-            if (form) form.classList.remove('add-expense-form--note-focus');
-          });
         }
         const nlInput = document.getElementById('nlQuickInput');
         const nlClearBtn = document.getElementById('nlClearBtn');
         if (nlInput) {
           nlInput.addEventListener('input', () => {
             if (nlClearBtn) nlClearBtn.hidden = !nlInput.value;
-          });
-          nlInput.addEventListener('focus', () => {
-            if (form) form.classList.add('add-expense-form--note-focus');
-          });
-          nlInput.addEventListener('blur', () => {
-            if (form) form.classList.remove('add-expense-form--note-focus');
           });
           nlInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
@@ -1420,6 +1718,7 @@ const Screens = {
                 errEl.textContent = validation.error;
                 errEl.hidden = false;
               }
+              openAddSheet('slipSheet');
               return;
             }
             cancelActiveSlipOcr();
@@ -1432,6 +1731,7 @@ const Screens = {
             }
             if (cancelBtn) cancelBtn.hidden = true;
             if (status) status.textContent = 'Preparing image preview\u2026';
+            openAddSheet('slipSheet');
             const res = await SlipOCR.preprocessImageForPreview(file);
             if (importBtn && importBtn.isConnected) importBtn.disabled = false;
             if (jobId !== activeSlipJobId || !panel || !panel.isConnected) {
@@ -1444,11 +1744,13 @@ const Screens = {
                 errEl.textContent = res.error;
                 errEl.hidden = false;
               }
+              updateSlipHeaderIndicator();
               return;
             }
             releaseActiveSlipPreview();
             const ocrJobId = activeSlipJobId;
             activeSlipPreview = res;
+            updateSlipHeaderIndicator();
             if (img) img.src = res.previewUrl;
             panel.hidden = false;
 
@@ -1570,8 +1872,7 @@ const Screens = {
               nlFeedback.classList.remove('nl-feedback--warn');
               nlFeedback.hidden = true;
             }
-            const detailsEl = document.getElementById('moreDetails');
-            if (detailsEl) detailsEl.open = false;
+            closeAllAddSheets();
             clearSlipPreviewUI();
             addExpenseSuggestionState = {
               manualChosen: false,
@@ -1583,9 +1884,9 @@ const Screens = {
               btn.setAttribute('aria-pressed', 'false');
             });
             clearFormError();
+            guard.unlock();
             syncAddExpenseControls();
             refreshCategorySuggestion();
-            guard.unlock();
             showUndoToast(res.warning || 'Expense saved. Ready for next.', res.record.id, expectedVersion, !!res.warning);
             return;
           }
@@ -3404,6 +3705,52 @@ async function handleAction(actionEl) {
     return;
   }
 
+  if (action === 'openDateSheet') {
+    openAddSheet('dateSheet');
+    return;
+  }
+
+  if (action === 'openDetailsSheet') {
+    openAddSheet('detailsSheet');
+    return;
+  }
+
+  if (action === 'openCategorySheet') {
+    openAddSheet('categorySheet');
+    return;
+  }
+
+  if (action === 'openQuickTypeSheet') {
+    openAddSheet('quickTypeSheet', 'nlQuickInput');
+    return;
+  }
+
+  if (action === 'openAddMoreSheet') {
+    openAddSheet('addMoreSheet');
+    return;
+  }
+
+  if (action === 'openSlipAction') {
+    if (activeSlipPreview) {
+      openAddSheet('slipSheet');
+    } else {
+      const input = document.getElementById('slipFileInput');
+      if (input) input.click();
+    }
+    return;
+  }
+
+  if (action === 'closeSheet') {
+    closeAllAddSheets();
+    return;
+  }
+
+  if (action === 'goHome') {
+    closeAllAddSheets();
+    goHome();
+    return;
+  }
+
   if (action === 'chooseSlipFile') {
     const input = document.getElementById('slipFileInput');
     if (input) input.click();
@@ -3429,6 +3776,7 @@ async function handleAction(actionEl) {
 
   if (action === 'clearSlipPreview') {
     clearSlipPreviewUI();
+    closeAllAddSheets();
     return;
   }
 
@@ -3467,6 +3815,7 @@ async function handleAction(actionEl) {
     dateInput.value = nextDate;
     clearFormError();
     syncAddExpenseControls();
+    closeAllAddSheets();
     return;
   }
 
@@ -3479,6 +3828,7 @@ async function handleAction(actionEl) {
     clearFormError();
     syncAddExpenseControls();
     refreshCategorySuggestion();
+    closeAllAddSheets();
     return;
   }
 
@@ -3613,6 +3963,12 @@ if (searchBtn) {
 if (homeBtn) {
   homeBtn.addEventListener('click', goHome);
 }
+if (headerAddActions) {
+  headerAddActions.addEventListener('click', (e) => {
+    const actionEl = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-action]') : null;
+    if (actionEl) handleAction(actionEl);
+  });
+}
 
 /* ---------------- render loop ---------------- */
 
@@ -3646,6 +4002,10 @@ function hasTransientUi() {
 
 function renderUnbatched() {
   cancelPendingSearchHistory();
+  if (activeAddExpenseCleanup) {
+    activeAddExpenseCleanup();
+    activeAddExpenseCleanup = null;
+  }
   releaseActiveSlipPreview();
   asyncActionInFlight = false;
   // A route change must not leave a modal promise pending or its key listener attached.
@@ -3657,6 +4017,11 @@ function renderUnbatched() {
     backBtn.hidden = true;
     if (searchBtn) searchBtn.hidden = true;
     if (homeBtn) homeBtn.hidden = true;
+    if (headerAddActions) headerAddActions.hidden = true;
+    if (document.body && document.body.classList) document.body.classList.remove('is-add-expense-view');
+    if (headerEl) headerEl.classList.remove('app-header--add-expense');
+    if (appEl) appEl.classList.remove('app-main--add-expense');
+    updateSlipHeaderIndicator();
     appEl.innerHTML = `
       <section class="recovery-screen" aria-labelledby="recoveryTitle">
         <h2 id="recoveryTitle">Your stored data needs attention</h2>
@@ -3697,11 +4062,20 @@ function renderUnbatched() {
   }
   const screen = Screens[screenState.view](screenState);
   if (Store.getRecoveryState()) return render();
-  if (headerEl) headerEl.classList.toggle('app-header--expenses-list', screenState.view === 'expensesList');
+  const isAdd = screenState.view === 'addExpense';
+  if (document.body && document.body.classList) document.body.classList.toggle('is-add-expense-view', isAdd);
+  if (headerEl) {
+    headerEl.classList.toggle('app-header--expenses-list', screenState.view === 'expensesList');
+    headerEl.classList.toggle('app-header--add-expense', isAdd);
+  }
+  if (appEl) appEl.classList.toggle('app-main--add-expense', isAdd);
+  if (headerAddActions) headerAddActions.hidden = !isAdd;
+  if (searchBtn) searchBtn.hidden = isAdd;
+  if (homeBtn) homeBtn.hidden = isAdd || (screenState.view === 'home');
+  updateSlipHeaderIndicator();
   titleEl.textContent = screen.title;
   document.title = screen.title ? `${screen.title} - Expense Tracker` : 'Expense Tracker';
   backBtn.hidden = !screen.back;
-  if (homeBtn) homeBtn.hidden = (screenState.view === 'home');
   appEl.innerHTML = screen.html;
   if (screen.afterRender) screen.afterRender();
   resetScrollPosition();
