@@ -13,14 +13,14 @@ backend, no account, no App Store. All data is stored locally on the device
 
 ## Categories & merchants
 
-Every expense has a **category** (a fixed list you manage under *Edit
-Category / Merchant*) and an optional **merchant** (e.g. `Shopee`, `Lazada`,
+Every expense has a **category** (a fixed list you manage under *Categories,
+Merchants & Favorites*) and an optional **merchant** (e.g. `Shopee`, `Lazada`,
 `7-Eleven`, a specific shop name — anything you like).
 
 - Merchant is still **not a validated list** — typing a brand-new name on the
   expense form works exactly as before and it's simply remembered for
   autocomplete next time. What's new in v3 is that you can now also manage
-  that suggestion list directly from *Edit Category / Merchant → Add /
+  that suggestion list directly from *Categories, Merchants & Favorites → Add /
   Rename / Delete Merchant*, the same way categories are managed:
   - **Add Merchant** adds a name to the suggestion list up front, without
     waiting to type it on an expense first.
@@ -35,7 +35,7 @@ Category / Merchant*) and an optional **merchant** (e.g. `Shopee`, `Lazada`,
   near-duplicate categories.
 - The app ships with a default category list and two seed merchants
   (`Lazada`, `Shopee`) based on real prior usage — edit or delete any of them
-  freely from *Edit Category / Merchant*, and the merchant suggestions adjust
+  freely from *Categories, Merchants & Favorites*, and the merchant suggestions adjust
   automatically as you type new ones.
 
 ## Data & backup — please read
@@ -107,8 +107,8 @@ Two things were added during planning review, both agreed on beforehand:
 
 ## Release and cache versions
 
-The home-screen label is the user-facing application release (`v13.3`). The
-Service Worker cache name (`expense-tracker-v45`) is an independent cache
+The home-screen label is the user-facing application release (`v13.4`). The
+Service Worker cache name (`expense-tracker-v46`) is an independent cache
 revision, not a second spelling of the application version. Increment the cache
 revision whenever an app-shell asset or Service Worker caching behavior changes;
 update the app version when publishing a user-facing release.
@@ -129,6 +129,11 @@ update the app version when publishing a user-facing release.
 - The Home version badge stays visually 24px tall while expanding its transparent hit target to 48 × 48 CSS pixels. Tapping it checks online status, shows a confirmation dialog, and probes server reachability before clearing cached assets.
 
 ## Changelog
+
+**v13.4 — Column-Sorted All Categories & Consolidated Home Menu**
+- **All Categories Bottom Sheet (`Add Expense → More…`)**: Sorted categories alphabetically by display label top-to-bottom in the left column, then top-to-bottom in the right column (`.sheet-cat-col`), keeping stored names untouched in `data-category`. Left-aligned text on all category buttons in the sheet.
+- **Consolidated Home Menu**: Moved **Quick Favorites** out of the Home screen into the renamed **Categories, Merchants & Favorites** menu (`categoriesMenu`).
+- Updated user-facing release label to `v13.4`; Service Worker cache revision advanced to `expense-tracker-v46`.
 
 **v13.3 — Fix Add Expense Amount Layout Shift**
 - Fixed a 10px vertical shift on the **Add Expense** amount display when entering or clearing an amount: locked `.amount-hero__top` to a fixed `36px` height with single-line ellipsis truncation for `.amount-preview`, and pinned `.amount-hero__clear` (`36px`) and `.amount-eval-btn` (`32px`) heights so the `×` clear button never pushes the amount down or pulls it back up.

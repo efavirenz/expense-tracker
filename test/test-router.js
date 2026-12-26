@@ -687,7 +687,10 @@ console.log('--- Running Router & UI Tests ---');
 // 15. Step 2: Quick Favorites strip, applyFavorite (no auto-save), reorder, history suggestions, deleted category warning, delete safety
 {
   const h = createHarness();
-  assert(h.appEl.innerHTML.includes('data-view="favoritesManage"'), 'Step 2: Home shows Quick Favorites menu item');
+  assert(h.appEl.innerHTML.includes('Categories, Merchants &amp; Favorites') && !h.appEl.innerHTML.includes('data-view="favoritesManage"'), 'Step 2: Home shows renamed Categories, Merchants & Favorites menu without standalone Quick Favorites');
+  h.clickAction('nav', { view: 'categoriesMenu' });
+  assert(h.titleEl.textContent === 'Categories, Merchants & Favorites' && h.appEl.innerHTML.includes('data-view="favoritesManage"'), 'Step 2: Quick Favorites lives inside Categories, Merchants & Favorites menu');
+  h.homeBtn.click();
   h.clickAction('nav', { view: 'addExpense' });
   assert(!h.appEl.innerHTML.includes('class="fav-strip"') && h.appEl.innerHTML.includes('+ Add favorite'), 'Step 2: Add Expense hides empty favorites strip and exposes + Add favorite in options sheet');
 
@@ -1296,6 +1299,23 @@ console.log('--- Running Router & UI Tests ---');
     assert(h2.getEl('expCategory').value === '.Coffee', 'Add UX: prefs.lastCategory is pre-selected on open');
     assert(h2.getEl('catMoreBtn').textContent === 'Coffee' && h2.getEl('catMoreBtn').classList.contains('cat-chip--selected'), 'Add UX: non-top-7 selected category shows stripped display label on More button');
     assert(h2.Store.getCategories().includes('.Coffee'), 'Add UX: stored category name keeps leading dot');
+
+    // All Categories sheet sorts alphabetically top-to-bottom then left-to-right across 2 columns
+    const sheetStart = h2.appEl.innerHTML.indexOf('id="categorySheet"');
+    const sheetEnd = h2.appEl.innerHTML.indexOf('id="quickTypeSheet"');
+    const sheetHtml = h2.appEl.innerHTML.slice(sheetStart, sheetEnd);
+    const cols = sheetHtml.split('<div class="sheet-cat-col">').slice(1);
+    assert(cols.length === 2, 'Add UX: All Categories renders two column containers');
+    const extractCats = (html) => Array.from(html.matchAll(/data-category="([^"]+)"/g)).map(m => m[1]);
+    const leftCats = extractCats(cols[0]);
+    const rightCats = extractCats(cols[1]);
+    const totalCats = h2.Store.getSelectableCategories().length;
+    assert(leftCats.length === Math.ceil(totalCats / 2) && rightCats.length === Math.floor(totalCats / 2), 'Add UX: All Categories splits evenly into left-heavy columns');
+    const stripDot = (s) => s.replace(/^\.+\s*/, '') || s;
+    const combinedLabels = leftCats.concat(rightCats).map(stripDot);
+    const sortedLabels = combinedLabels.slice().sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }));
+    assert(JSON.stringify(combinedLabels) === JSON.stringify(sortedLabels), 'Add UX: All Categories sorts alphabetically top-to-bottom then left-to-right');
+    assert(leftCats.includes('.Coffee'), 'Add UX: .Coffee sorts under C in the left column while keeping raw leading dot');
 
     // Save disabled when amount empty, incomplete, div-by-zero, or non-positive
     assert(h2.getEl('addSaveBtn').disabled === true && h2.getEl('addSaveAnotherBtn').disabled === true, 'Add UX: Save and + Another disabled when amount is empty');

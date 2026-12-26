@@ -7,7 +7,7 @@
 Store.init();
 
 // APP_VERSION is the user-facing release label; CACHE_NAME has an independent cache revision.
-const APP_VERSION = 'v13.3';
+const APP_VERSION = 'v13.4';
 
 const appEl = document.getElementById('app');
 const titleEl = document.getElementById('pageTitle');
@@ -1351,10 +1351,7 @@ const Screens = {
             <span>Summary</span><span class="chev">&#8250;</span>
           </button>
           <button class="menu-item" data-action="nav" data-view="categoriesMenu">
-            <span>Edit Category / Merchant</span><span class="chev">&#8250;</span>
-          </button>
-          <button class="menu-item" data-action="nav" data-view="favoritesManage">
-            <span>Quick Favorites</span><span class="chev">&#8250;</span>
+            <span>Categories, Merchants &amp; Favorites</span><span class="chev">&#8250;</span>
           </button>
           <button class="menu-item" data-action="nav" data-view="recurringManage">
             <span>Recurring Expenses</span><span class="chev">&#8250;</span>
@@ -1404,6 +1401,14 @@ const Screens = {
     const quickLimit = selectableCategories.length <= 8 ? selectableCategories.length : 7;
     const quickCategories = Store.getFrequentCategories({ windowDays: 90, limit: quickLimit });
     const showMoreCategoryBtn = selectableCategories.length > quickCategories.length;
+    const sortedSheetCategories = selectableCategories.slice().sort((a, b) =>
+      formatCategoryChipLabel(a).localeCompare(formatCategoryChipLabel(b), undefined, { sensitivity: 'base', numeric: true })
+      || a.localeCompare(b)
+    );
+    const catSplitIdx = Math.ceil(sortedSheetCategories.length / 2);
+    const leftSheetCategories = sortedSheetCategories.slice(0, catSplitIdx);
+    const rightSheetCategories = sortedSheetCategories.slice(catSplitIdx);
+    const renderSheetCatBtn = (c) => `<button type="button" class="sheet-cat-btn" data-action="selectCategory" data-category="${escapeHtml(c)}" aria-pressed="false" title="${escapeHtml(c)}">${escapeHtml(formatCategoryChipLabel(c))}</button>`;
     const favorites = Store.getFavorites();
     const prefs = Store.getPreferences();
     const recurringPreset = (p && p.recurringId)
@@ -1553,7 +1558,8 @@ const Screens = {
                 <button type="button" class="sheet-close" data-action="closeSheet" aria-label="Close">&times;</button>
               </div>
               <div class="sheet-cat-grid" role="group" aria-label="All categories">
-                ${selectableCategories.map(c => `<button type="button" class="sheet-cat-btn" data-action="selectCategory" data-category="${escapeHtml(c)}" aria-pressed="false" title="${escapeHtml(c)}">${escapeHtml(formatCategoryChipLabel(c))}</button>`).join('')}
+                <div class="sheet-cat-col">${leftSheetCategories.map(renderSheetCatBtn).join('')}</div>
+                ${rightSheetCategories.length ? `<div class="sheet-cat-col">${rightSheetCategories.map(renderSheetCatBtn).join('')}</div>` : ''}
               </div>
             </div>
           </div>
@@ -2288,7 +2294,7 @@ const Screens = {
 
   categoriesMenu() {
     return {
-      title: 'Edit Category / Merchant',
+      title: 'Categories, Merchants & Favorites',
       back: true,
       html: `
         <section class="backup-section">
@@ -2316,6 +2322,14 @@ const Screens = {
             </button>
             <button class="menu-item" data-action="nav" data-view="merchantDeleteList">
               <span>Delete Merchant</span><span class="chev">&#8250;</span>
+            </button>
+          </nav>
+        </section>
+        <section class="backup-section">
+          <h2 class="section-title">Favorites</h2>
+          <nav class="menu-list">
+            <button class="menu-item" data-action="nav" data-view="favoritesManage">
+              <span>Quick Favorites</span><span class="chev">&#8250;</span>
             </button>
           </nav>
         </section>
