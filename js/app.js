@@ -7,7 +7,7 @@
 Store.init();
 
 // APP_VERSION is the user-facing release label; CACHE_NAME has an independent cache revision.
-const APP_VERSION = 'v13.1';
+const APP_VERSION = 'v13.2';
 
 const appEl = document.getElementById('app');
 const titleEl = document.getElementById('pageTitle');
@@ -111,7 +111,24 @@ function hexToRgb(hex) {
   };
 }
 
-function applyAccentColor(hex) {
+const THEME_PRESETS = [
+  { id: 'classic-light', name: 'Classic Paper', mode: 'light', accent: '#0866CB' },
+  { id: 'crisp-sky', name: 'Crisp Sky', mode: 'light', accent: '#0284C7' },
+  { id: 'matcha-mint', name: 'Matcha Mint', mode: 'light', accent: '#15803D' },
+  { id: 'warm-sand', name: 'Warm Sand', mode: 'light', accent: '#C2591A' },
+  { id: 'rose-quartz', name: 'Rose Quartz', mode: 'light', accent: '#BE185D' },
+  { id: 'midnight-slate', name: 'Midnight Slate', mode: 'dark', accent: '#3B9EFF' },
+  { id: 'amoled-black', name: 'Pure Obsidian', mode: 'dark', accent: '#0A84FF' },
+  { id: 'forest-night', name: 'Forest Night', mode: 'dark', accent: '#34D399' },
+  { id: 'nordic-dusk', name: 'Nordic Dusk', mode: 'dark', accent: '#818CF8' },
+  { id: 'espresso-dark', name: 'Warm Espresso', mode: 'dark', accent: '#F59E0B' }
+];
+
+function getThemePreset(themeId) {
+  return THEME_PRESETS.find(t => t.id === themeId) || THEME_PRESETS[0];
+}
+
+function applyAccentColor(hex, themeIdOverride) {
   const defaultColor = Store.DEFAULT_ACCENT_COLOR || '#0866CB';
   let color = hex || Store.getAccentColor() || defaultColor;
   let rgb = hexToRgb(color);
@@ -119,13 +136,23 @@ function applyAccentColor(hex) {
     color = defaultColor;
     rgb = hexToRgb(color);
   }
-  const darkRgb = {
-    r: Math.max(0, Math.floor(rgb.r * 0.8)),
-    g: Math.max(0, Math.floor(rgb.g * 0.8)),
-    b: Math.max(0, Math.floor(rgb.b * 0.8))
-  };
+  const activeThemeId = themeIdOverride
+    || (document.documentElement && typeof document.documentElement.getAttribute === 'function' ? document.documentElement.getAttribute('data-theme') : '')
+    || Store.getTheme();
+  const isDark = getThemePreset(activeThemeId).mode === 'dark';
+  const darkRgb = isDark
+    ? {
+        r: Math.min(255, Math.round(rgb.r + (255 - rgb.r) * 0.25)),
+        g: Math.min(255, Math.round(rgb.g + (255 - rgb.g) * 0.25)),
+        b: Math.min(255, Math.round(rgb.b + (255 - rgb.b) * 0.25))
+      }
+    : {
+        r: Math.max(0, Math.floor(rgb.r * 0.8)),
+        g: Math.max(0, Math.floor(rgb.g * 0.8)),
+        b: Math.max(0, Math.floor(rgb.b * 0.8))
+      };
   const darkHex = '#' + [darkRgb.r, darkRgb.g, darkRgb.b].map(x => x.toString(16).padStart(2, '0')).join('');
-  const softRgb = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.12)`;
+  const softRgb = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${isDark ? 0.22 : 0.12})`;
 
   document.documentElement.style.setProperty('--accent', color);
   document.documentElement.style.setProperty('--accent-dark', darkHex);
@@ -135,7 +162,36 @@ function applyAccentColor(hex) {
   if (themeMeta) themeMeta.setAttribute('content', color);
 }
 
-applyAccentColor();
+function applyTheme(themeId, accentHex) {
+  const preset = getThemePreset(themeId || Store.getTheme());
+  if (document.documentElement && typeof document.documentElement.setAttribute === 'function') {
+    document.documentElement.setAttribute('data-theme', preset.id);
+  }
+  applyAccentColor(accentHex, preset.id);
+}
+
+applyTheme();
+
+const numpadPulseTimers = new Map();
+
+function clearNumpadPulseTimers() {
+  numpadPulseTimers.forEach((timerId) => clearTimeout(timerId));
+  numpadPulseTimers.clear();
+}
+
+function pulseNumpadKey(btn) {
+  if (!btn || !btn.classList) return;
+  const prev = numpadPulseTimers.get(btn);
+  if (prev !== undefined) clearTimeout(prev);
+  btn.classList.add('numpad__key--pressed');
+  const timerId = setTimeout(() => {
+    numpadPulseTimers.delete(btn);
+    if (btn && btn.isConnected && btn.classList) {
+      btn.classList.remove('numpad__key--pressed');
+    }
+  }, 130);
+  numpadPulseTimers.set(btn, timerId);
+}
 
 /* ---------------- helpers ---------------- */
 
@@ -1304,7 +1360,7 @@ const Screens = {
             <span>Recurring Expenses</span><span class="chev">&#8250;</span>
           </button>
           <button class="menu-item" data-action="nav" data-view="changeColor">
-            <span>Change color</span><span class="chev">&#8250;</span>
+            <span>Themes</span><span class="chev">&#8250;</span>
           </button>
           <button class="menu-item" data-action="nav" data-view="backup">
             <span>Backup & Restore</span><span class="chev">&#8250;</span>
@@ -1564,6 +1620,13 @@ const Screens = {
 
         let longPressTimer = null;
         let longPressTriggered = false;
+        const numpadEl = document.getElementById('amountNumpad');
+        if (numpadEl) {
+          numpadEl.addEventListener('pointerdown', (e) => {
+            const keyBtn = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('.numpad__key') : null;
+            if (keyBtn) pulseNumpadKey(keyBtn);
+          });
+        }
         const backspaceBtn = document.getElementById('keypadBackspaceBtn');
         const clearLongPress = () => {
           if (longPressTimer !== null) {
@@ -1635,6 +1698,7 @@ const Screens = {
 
         activeAddExpenseCleanup = () => {
           clearLongPress();
+          clearNumpadPulseTimers();
           if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
             document.removeEventListener('keydown', onEscapeKey);
           }
@@ -3165,11 +3229,24 @@ const Screens = {
 
   changeColor(p) {
     const currentColor = Store.getAccentColor();
+    const currentTheme = Store.getTheme();
     const pickerValue = /^#[0-9A-Fa-f]{6}$/.test(currentColor)
       ? currentColor
       : (Store.DEFAULT_ACCENT_COLOR || '#0866CB');
+    const renderThemeCards = (mode) => THEME_PRESETS
+      .filter(t => t.mode === mode)
+      .map(t => {
+        const isSelected = t.id === currentTheme;
+        return `<button type="button" class="theme-card${isSelected ? ' theme-card--selected' : ''}" data-theme-preset="${escapeHtml(t.id)}" aria-pressed="${isSelected ? 'true' : 'false'}">
+          <span class="theme-card__preview" data-preview-theme="${escapeHtml(t.id)}" aria-hidden="true">
+            <span class="theme-card__bar"></span>
+            <span class="theme-card__dot"></span>
+          </span>
+          <span class="theme-card__name">${escapeHtml(t.name)}</span>
+        </button>`;
+      }).join('');
     return {
-      title: 'Change color',
+      title: 'Themes',
       back: true,
       html: `
         <form class="form" id="changeColorForm" novalidate>
@@ -3181,6 +3258,18 @@ const Screens = {
               <input type="text" id="colorHex" value="${escapeHtml(currentColor)}" maxlength="7" placeholder="#0866CB" autocomplete="off" spellcheck="false">
             </div>
           </label>
+          <section class="theme-group" aria-labelledby="brightThemesHeading">
+            <h2 id="brightThemesHeading" class="field__label theme-group__title">Bright Themes</h2>
+            <div class="theme-grid">
+              ${renderThemeCards('light')}
+            </div>
+          </section>
+          <section class="theme-group" aria-labelledby="darkThemesHeading">
+            <h2 id="darkThemesHeading" class="field__label theme-group__title">Dark Themes</h2>
+            <div class="theme-grid">
+              ${renderThemeCards('dark')}
+            </div>
+          </section>
           <div class="form-actions">
             <button type="button" class="btn btn--ghost" id="colorCancelBtn">Cancel</button>
             <button type="submit" class="btn btn--primary">Save</button>
@@ -3192,11 +3281,35 @@ const Screens = {
         const form = document.getElementById('changeColorForm');
         const cancelBtn = document.getElementById('colorCancelBtn');
         const guard = createSubmitGuard(form);
+        let selectedThemeId = currentTheme;
+
+        const syncThemeSelectionUI = () => {
+          Array.from(appEl.querySelectorAll('.theme-card')).forEach(btn => {
+            const active = btn.dataset.themePreset === selectedThemeId;
+            btn.classList.toggle('theme-card--selected', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          });
+        };
+
+        if (form) {
+          form.addEventListener('click', (e) => {
+            const card = e && e.target && typeof e.target.closest === 'function'
+              ? e.target.closest('[data-theme-preset]')
+              : null;
+            if (!card) return;
+            const preset = getThemePreset(card.dataset.themePreset);
+            selectedThemeId = preset.id;
+            picker.value = preset.accent;
+            hexInput.value = preset.accent.toUpperCase();
+            syncThemeSelectionUI();
+            applyTheme(selectedThemeId, preset.accent);
+          });
+        }
 
         picker.addEventListener('input', (e) => {
           const val = e.target.value;
           hexInput.value = val.toUpperCase();
-          applyAccentColor(val);
+          applyTheme(selectedThemeId, val);
         });
 
         hexInput.addEventListener('input', (e) => {
@@ -3204,13 +3317,13 @@ const Screens = {
           if (val && !val.startsWith('#')) val = '#' + val;
           if (/^#[0-9A-Fa-f]{6}$/.test(val)) {
             picker.value = val;
-            applyAccentColor(val);
+            applyTheme(selectedThemeId, val);
           }
         });
 
         cancelBtn.addEventListener('click', () => {
           if (guard.isLocked()) return;
-          applyAccentColor(currentColor);
+          applyTheme(currentTheme, currentColor);
           goBack();
         });
 
@@ -3224,14 +3337,20 @@ const Screens = {
             showFormError('Enter a color in #RRGGBB format.');
             return;
           }
+          const themeRes = Store.setTheme(selectedThemeId);
+          if (!themeRes.ok) {
+            guard.unlock();
+            showFormError(themeRes.error);
+            return;
+          }
           const res = Store.setAccentColor(val);
           if (!res.ok) {
             guard.unlock();
             showFormError(res.error);
             return;
           }
-          applyAccentColor(val);
-          showToast('Color saved.');
+          applyTheme(selectedThemeId, val);
+          showToast('Theme saved.');
           goBack();
         });
       }
@@ -3331,7 +3450,7 @@ const Screens = {
             showToast(res.error, true);
             return;
           }
-          applyAccentColor();
+          applyTheme();
           showToast('Data restored.');
           goHome();
         });
@@ -3684,6 +3803,9 @@ async function handleAction(actionEl) {
   if (action === 'keypadKey') {
     const amtInput = document.getElementById('expAmount');
     if (!amtInput || amtInput.disabled) return;
+    if (actionEl && actionEl.classList && actionEl.classList.contains('numpad__key')) {
+      pulseNumpadKey(actionEl);
+    }
     const key = actionEl.dataset.key;
     if (key === '=') {
       if (AmountCalc.hasOperator(amtInput.value)) {
@@ -4058,7 +4180,7 @@ function renderUnbatched() {
     return render();
   }
   if (screenState.view !== 'changeColor') {
-    applyAccentColor();
+    applyTheme();
   }
   const screen = Screens[screenState.view](screenState);
   if (Store.getRecoveryState()) return render();

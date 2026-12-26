@@ -53,8 +53,8 @@ Category / Merchant*) and an optional **merchant** (e.g. `Shopee`, `Lazada`,
   phone. Backup files are versioned. Current exports use **version 4**, which
   includes the merchant list, per-expense merchant values, accent color, an
   explicit policy marker plus the IDs of existing virtual `[Removed]` expenses,
-  and optional `favorites`, `preferences`, `categoryRules`, and
-  `recurringPresets`. Version 1, 2, and 3 backups remain supported. Older
+  and optional `favorites`, `preferences`, `categoryRules`,
+  `recurringPresets`, and `theme`. Version 1, 2, and 3 backups remain supported. Older
   orphaned categories are preserved during migration rather than silently discarded.
 - New backups keep `[Removed]` out of the active category list. It is a
   virtual fallback used only for expenses whose original category was deleted.
@@ -107,8 +107,8 @@ Two things were added during planning review, both agreed on beforehand:
 
 ## Release and cache versions
 
-The home-screen label is the user-facing application release (`v13.1`). The
-Service Worker cache name (`expense-tracker-v43`) is an independent cache
+The home-screen label is the user-facing application release (`v13.2`). The
+Service Worker cache name (`expense-tracker-v44`) is an independent cache
 revision, not a second spelling of the application version. Increment the cache
 revision whenever an app-shell asset or Service Worker caching behavior changes;
 update the app version when publishing a user-facing release.
@@ -125,10 +125,16 @@ update the app version when publishing a user-facing release.
   visible without scrolling. Other interactive controls retain 48px minimum
   targets where applicable.
 - The app-shell CSP does not use `unsafe-inline`: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' data: blob:; style-src 'self'; style-src-attr 'none'; img-src 'self' data: blob:; base-uri 'none'; object-src 'none'; form-action 'none';`. (`frame-ancestors` cannot be set via `<meta>` on static GitHub Pages hosting.) Validate theme preview/save and main UI flows in browser DevTools after CSP changes.
-- The default accent (`#0866CB`) remains unchanged; users can choose any valid `#RRGGBB` accent color freely in Change color or backup imports without a 4.5:1 white-text contrast restriction.
+- The default accent (`#0866CB`) remains unchanged; users can choose any valid `#RRGGBB` accent color freely in Themes or backup imports without a 4.5:1 white-text contrast restriction.
 - The Home version badge stays visually 24px tall while expanding its transparent hit target to 48 × 48 CSS pixels. Tapping it checks online status, shows a confirmation dialog, and probes server reachability before clearing cached assets.
 
 ## Changelog
+
+**v13.2 — Themes (10 Bright/Dark Presets) & Add Expense Polish**
+- **Themes Screen & 10 Preset Themes**: Renamed **Change color** to **Themes**, keeping **Theme Accent Color** at the top and adding **10 preset themes** below — **5 Bright** (`Classic Paper`, `Crisp Sky`, `Matcha Mint`, `Warm Sand`, `Rose Quartz`) and **5 Dark** (`Midnight Slate`, `Pure Obsidian`, `Forest Night`, `Nordic Dusk`, `Warm Espresso`). Stored lazily under `expenseApp_theme_v1` with Backup **v4** export/import validation, full dark-mode semantic tokens, CSP-safe preview swatches (no inline styles), live preview, and Cancel rollback.
+- **Left-Aligned Category Chips**: Left-aligned text on frequent category tiles on **Add Expense** with single-line ellipsis truncation.
+- **Keypad Press Feedback**: Added tactile calculator/dialer press feedback (`.numpad__key--pressed` color shift, subtle scale-down, and inset shadow) on numeric keypad taps and holds.
+- Updated user-facing release label to `v13.2`; Service Worker cache revision advanced to `expense-tracker-v44`.
 
 **v13.1 — Single-Screen Add Expense UX/UI Redesign**
 - **Fixed `100dvh` Zero-Scroll Add Expense Layout**: Rebuilt **Add Expense** as a single-screen flex column keeping the amount, categories, keypad, and Save bar visible simultaneously without page scrolling. Added a borderless 2-line hero amount display (muted expression line above live tabular-nums result, `inputmode="none"` backing input, truncation preserved e.g. `140/3` → `46.66`, long-press `⌫` clears all) and a docked 4×4 soft-styled keypad with a 1/3 `+ Another` and 2/3 solid-blue `Save Expense` bar.

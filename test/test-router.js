@@ -1349,6 +1349,53 @@ console.log('--- Running Router & UI Tests ---');
     h2.clearTimers();
   }
 
+  // 26. Themes screen (renamed from Change color), 10 presets (5 bright / 5 dark), live preview/cancel, and numpad press feedback
+  {
+    const h3 = createHarness();
+    assert(h3.appEl.innerHTML.includes('<span>Themes</span>') && h3.appEl.innerHTML.includes('data-view="changeColor"'), 'Themes: Home menu shows Themes label');
+
+    // Numpad press pulse adds and clears .numpad__key--pressed
+    h3.clickAction('nav', { view: 'addExpense' });
+    const fakeKey = new FakeElement('button');
+    fakeKey.classList.add('numpad__key');
+    fakeKey.dataset = { action: 'keypadKey', key: '7' };
+    h3.appEl.dispatchEvent({ type: 'click', target: { closest: () => fakeKey } });
+    assert(fakeKey.classList.contains('numpad__key--pressed'), 'Numpad: pressing key adds numpad__key--pressed feedback class');
+    h3.flushTimers();
+    assert(!fakeKey.classList.contains('numpad__key--pressed'), 'Numpad: pressed feedback class clears after pulse timer');
+
+    // Open Themes screen
+    h3.clickAction('goHome');
+    h3.clickAction('nav', { view: 'changeColor' });
+    assert(h3.titleEl.textContent === 'Themes', 'Themes: page title is Themes');
+    assert(h3.appEl.innerHTML.includes('Theme Accent Color'), 'Themes: keeps Theme Accent Color section');
+    assert(h3.appEl.innerHTML.includes('Bright Themes') && h3.appEl.innerHTML.includes('Dark Themes'), 'Themes: renders Bright and Dark theme headings');
+    const presetMatches = h3.appEl.innerHTML.match(/data-theme-preset="/g) || [];
+    assert(presetMatches.length === 10, 'Themes: renders 10 preset theme cards');
+    assert(!/\bstyle\s*=/.test(h3.appEl.innerHTML), 'Themes: HTML contains zero inline style attributes');
+    assert(h3.appEl.innerHTML.indexOf('Theme Accent Color') < h3.appEl.innerHTML.indexOf('Bright Themes'), 'Themes: presets appear below Theme Accent Color');
+
+    // Select a dark preset, verify live preview, then Cancel reverts
+    const darkCard = new FakeElement('button');
+    darkCard.dataset = { themePreset: 'midnight-slate' };
+    h3.getEl('changeColorForm').dispatchEvent({ type: 'click', target: { closest: () => darkCard } });
+    assert(h3.document.documentElement.getAttribute('data-theme') === 'midnight-slate', 'Themes: clicking dark preset previews data-theme');
+    assert(h3.getEl('colorHex').value === '#3B9EFF', 'Themes: clicking dark preset updates accent hex field');
+    h3.getEl('colorCancelBtn').click();
+    assert(h3.document.documentElement.getAttribute('data-theme') === 'classic-light', 'Themes: Cancel reverts data-theme to saved theme');
+    assert(h3.Store.getTheme() === 'classic-light', 'Themes: Cancel does not persist previewed theme');
+
+    // Select a dark preset and Save persists both theme and accent
+    h3.clickAction('nav', { view: 'changeColor' });
+    const obsidianCard = new FakeElement('button');
+    obsidianCard.dataset = { themePreset: 'amoled-black' };
+    h3.getEl('changeColorForm').dispatchEvent({ type: 'click', target: { closest: () => obsidianCard } });
+    h3.getEl('changeColorForm').dispatchEvent({ type: 'submit' });
+    assert(h3.Store.getTheme() === 'amoled-black' && h3.Store.getAccentColor() === '#0A84FF', 'Themes: Save persists selected dark preset and accent color');
+    assert(h3.document.documentElement.getAttribute('data-theme') === 'amoled-black', 'Themes: saved dark theme remains active after navigating back');
+    h3.clearTimers();
+  }
+
   console.log('\n-----------------------------------');
   console.log(`Router Test Results: ${passedTests}/${totalTests} passed, ${failedTests} failed.`);
   if (failedTests > 0) process.exit(1);

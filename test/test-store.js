@@ -1307,6 +1307,31 @@ console.log('--- Running Store Tests ---');
   assert(Store.getCalendarMonthSummary('2025-05').activeDays === 0, 'Step 10: empty calendar month returns 0 activeDays');
 }
 
+// Theme preset persistence and v4 backup round-trip.
+{
+  const { Store, localStorage } = createEnvironment();
+  Store.init();
+  assert(localStorage.getItem('expenseApp_theme_v1') === null, 'Theme: key is lazily omitted until first write');
+  assert(Store.getTheme() === 'classic-light', 'Theme: default theme is classic-light');
+  assert(Array.isArray(Store.VALID_THEME_IDS) && Store.VALID_THEME_IDS.length === 10, 'Theme: exposes 10 valid preset theme IDs');
+  assert(Store.setTheme('invalid-theme').code === 'VALIDATION', 'Theme: rejects unknown theme ID');
+  assert(Store.setTheme(123).code === 'VALIDATION', 'Theme: rejects non-string theme ID');
+  assert(Store.setTheme('midnight-slate').ok, 'Theme: saves dark preset theme');
+  assert(Store.getTheme() === 'midnight-slate', 'Theme: saved theme round-trips cleanly');
+  assert(Store.setTheme('matcha-mint').ok && Store.getTheme() === 'matcha-mint', 'Theme: saves bright preset theme');
+
+  const exported = JSON.parse(Store.exportBackup());
+  assert(exported.theme === 'matcha-mint', 'Theme: v4 export includes theme');
+
+  const target = createEnvironment();
+  target.Store.init();
+  assert(target.Store.importBackup(JSON.stringify(exported)).ok, 'Theme: v4 backup with theme restores cleanly');
+  assert(target.Store.getTheme() === 'matcha-mint', 'Theme: restored theme matches backup');
+
+  const badBackup = { ...exported, theme: 'neon-unknown' };
+  assert(target.Store.importBackup(JSON.stringify(badBackup)).code === 'INVALID_BACKUP', 'Theme: invalid backup theme is rejected');
+}
+
 console.log('\n-----------------------------------');
 console.log(`Test Results: ${passedTests}/${totalTests} passed, ${failedTests} failed.`);
 if (failedTests > 0) process.exit(1);

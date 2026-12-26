@@ -9,6 +9,7 @@ const Store = (function () {
     merchants:     'expenseApp_merchants_v1',
     showMerchants: 'expenseApp_showMerchants_v1',
     accentColor:   'expenseApp_accentColor_v1',
+    theme:         'expenseApp_theme_v1',
     favorites:     'expenseApp_favorites_v1',
     preferences:   'expenseApp_preferences_v1',
     categoryRules: 'expenseApp_categoryRules_v1',
@@ -29,6 +30,11 @@ const Store = (function () {
   const DEFAULT_MERCHANTS = ['Lazada', 'Shopee'];
 
   const DEFAULT_ACCENT_COLOR = '#0866CB';
+  const DEFAULT_THEME = 'classic-light';
+  const VALID_THEME_IDS = [
+    'classic-light', 'crisp-sky', 'matcha-mint', 'warm-sand', 'rose-quartz',
+    'midnight-slate', 'amoled-black', 'forest-night', 'nordic-dusk', 'espresso-dark'
+  ];
   const DEFAULT_PREFERENCES = {
     lastCategory: '',
     lastMerchant: '',
@@ -43,13 +49,14 @@ const Store = (function () {
     [STORAGE_KEYS.merchants]: DEFAULT_MERCHANTS.slice(),
     [STORAGE_KEYS.showMerchants]: true,
     [STORAGE_KEYS.accentColor]: DEFAULT_ACCENT_COLOR,
+    [STORAGE_KEYS.theme]: DEFAULT_THEME,
     [STORAGE_KEYS.favorites]: [],
     [STORAGE_KEYS.preferences]: { ...DEFAULT_PREFERENCES },
     [STORAGE_KEYS.categoryRules]: [],
     [STORAGE_KEYS.recurring]: []
   };
   // Extension keys remain absent from storage until first written so legacy migrations stay non-destructive.
-  const LAZY_STORAGE_KEYS = new Set([STORAGE_KEYS.favorites, STORAGE_KEYS.preferences, STORAGE_KEYS.categoryRules, STORAGE_KEYS.recurring]);
+  const LAZY_STORAGE_KEYS = new Set([STORAGE_KEYS.theme, STORAGE_KEYS.favorites, STORAGE_KEYS.preferences, STORAGE_KEYS.categoryRules, STORAGE_KEYS.recurring]);
   let mutationVersion = 0;
   const MAX_EXPENSES = 50000;
   const MAX_LABELS = 500;
@@ -238,6 +245,7 @@ const Store = (function () {
     if (key === STORAGE_KEYS.showMerchants) return typeof value === 'boolean';
     // Accept any valid #RRGGBB hex string.
     if (key === STORAGE_KEYS.accentColor) return typeof value === 'string' && HEX_COLOR_PATTERN.test(value);
+    if (key === STORAGE_KEYS.theme) return typeof value === 'string' && VALID_THEME_IDS.includes(value);
     return false;
   }
 
@@ -1731,7 +1739,8 @@ const Store = (function () {
         preferences: getPreferences(),
         categoryRules: getCategoryRules(),
         recurringPresets: getRecurringPresets(),
-        accentColor: getAccentColor()
+        accentColor: getAccentColor(),
+        theme: getTheme()
       };
       return JSON.stringify(payload, null, 2);
     } finally {
@@ -1767,6 +1776,11 @@ const Store = (function () {
     if (data.accentColor !== undefined) {
       if (typeof data.accentColor !== 'string' || !HEX_COLOR_PATTERN.test(data.accentColor)) {
         return { ok: false, code: 'INVALID_BACKUP', error: 'Backup contains an invalid accent color.' };
+      }
+    }
+    if (data.theme !== undefined) {
+      if (typeof data.theme !== 'string' || !VALID_THEME_IDS.includes(data.theme.trim())) {
+        return { ok: false, code: 'INVALID_BACKUP', error: 'Backup contains an invalid theme.' };
       }
     }
 
@@ -2057,6 +2071,7 @@ const Store = (function () {
       { key: STORAGE_KEYS.recurring, value: restoredRecurring }
     ];
     if (data.accentColor !== undefined) updates.push({ key: STORAGE_KEYS.accentColor, value: data.accentColor });
+    if (data.theme !== undefined) updates.push({ key: STORAGE_KEYS.theme, value: data.theme.trim() });
     return commitTransaction(updates);
   }
 
@@ -2125,6 +2140,22 @@ const Store = (function () {
       return { ok: false, code: 'VALIDATION', error: 'Invalid color code (must be in format #RRGGBB).' };
     }
     return writeJSON(STORAGE_KEYS.accentColor, cleanHex);
+  }
+
+  function getTheme() {
+    return readJSON(STORAGE_KEYS.theme, DEFAULT_THEME);
+  }
+
+  function setTheme(themeId) {
+    if (recoveryState) return { ok: false, code: 'RECOVERY_REQUIRED', error: 'Resolve the storage recovery state before saving data.' };
+    if (typeof themeId !== 'string') {
+      return { ok: false, code: 'VALIDATION', error: 'Invalid theme selection.' };
+    }
+    const cleanId = themeId.trim();
+    if (!VALID_THEME_IDS.includes(cleanId)) {
+      return { ok: false, code: 'VALIDATION', error: 'Invalid theme selection.' };
+    }
+    return writeJSON(STORAGE_KEYS.theme, cleanId);
   }
 
   function getRecoveryState() {
@@ -2223,10 +2254,10 @@ const Store = (function () {
     advanceRecurringDate, getRecurringPresets, getDueRecurringPresets, addRecurringPreset, updateRecurringPreset, setRecurringPaused, deleteRecurringPreset, skipRecurringPeriod, recordRecurringExpense,
     getExpenses, addExpense, updateExpense, deleteExpense, getExpensesForDate, getExpensesForMonth, getExpensesInRange, getExpensesInRangeFiltered, searchExpenses,
     summarizeByCategory, summarizeByCategoryAndMerchant, grandTotal, getPreviousMonthISO, getSpendingInsights, getCalendarMonthSummary, summaryToCSV, expensesToCSV,
-    exportBackup, importBackup, getShowMerchants, setShowMerchants, getAccentColor, setAccentColor,
+    exportBackup, importBackup, getShowMerchants, setShowMerchants, getAccentColor, setAccentColor, getTheme, setTheme,
     getPreferences, setPreferences, getMutationVersion,
     getRecoveryState, exportRecoveryData, restoreRecoverySnapshot, resetRecoveryData,
     beginReadBatch, endReadBatch,
-    RESERVED_CATEGORY, NO_MERCHANT_LABEL, MAX_BACKUP_BYTES, DEFAULT_ACCENT_COLOR
+    RESERVED_CATEGORY, NO_MERCHANT_LABEL, MAX_BACKUP_BYTES, DEFAULT_ACCENT_COLOR, DEFAULT_THEME, VALID_THEME_IDS
   };
 })();

@@ -25,7 +25,7 @@ Currency: THB. Target: mobile Safari (iPhone home screen install).
 expense_tracker/
 ├── index.html            # App shell, meta tags, script loader
 ├── manifest.json         # PWA manifest (standalone, icons, theme)
-├── service-worker.js     # Offline cache (key: expense-tracker-v43)
+├── service-worker.js     # Offline cache (key: expense-tracker-v44)
 ├── css/
 │   └── style.css         # Mobile-first styles, CSS variables, BEM-ish
 ├── js/
@@ -119,7 +119,7 @@ node test/test-sw.js
     final results with more than two decimal places toward zero (no rounding
     up/down) in both live preview and on save while keeping intermediate math exact.
 12. **Backup compatibility** — export schema version 4 (5 MB UTF-8 byte cap,
-    includes optional `favorites`, `preferences`, `categoryRules`, and `recurringPresets`); continue supporting version 1, 2, and 3
+    includes optional `favorites`, `preferences`, `categoryRules`, `recurringPresets`, and `theme`); continue supporting version 1, 2, and 3
     imports through explicit legacy migration. Preserve virtual orphan expenses
     using the v3/v4 `removedCategoryPolicy` marker and single-use
     `removedExpenseIds` list, and enforce case-insensitive reserved-category checks.
@@ -138,8 +138,8 @@ node test/test-sw.js
 
 ## Release and PWA Conventions
 
-- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v13.1`).
-- The Service Worker cache revision is independent (`expense-tracker-v43`).
+- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v13.2`).
+- The Service Worker cache revision is independent (`expense-tracker-v44`).
   Increment it whenever an app-shell asset or Service Worker caching behavior changes.
 - Cache cleanup and Force Update must remain scoped to the `expense-tracker-` cache
   namespace and this app's Service Worker registration; do not clear origin-wide caches
@@ -160,9 +160,9 @@ node test/test-sw.js
 - CSS custom properties in `:root` for accent, background, surface, text.
 - BEM-inspired naming: `.block__element--modifier`.
 - Safe area insets: `env(safe-area-inset-bottom)` for iPhone notch/home bar.
-- Accent color is user-configurable at runtime via `applyAccentColor()`.
-- The default accent is `#0866CB`. Any valid `#RRGGBB` accent color is allowed
-  freely in Change color and backup imports (no 4.5:1 white-text contrast
+- Accent color and theme preset (`expenseApp_theme_v1`) are user-configurable at runtime via `applyTheme()` / `applyAccentColor()`. The **Themes** screen provides custom **Theme Accent Color** plus 10 preset themes (5 bright, 5 dark).
+- The default accent is `#0866CB` (theme: `classic-light`). Any valid `#RRGGBB` accent color is allowed
+  freely in Themes and backup imports (no 4.5:1 white-text contrast
   restriction).
 - Keep interactive touch targets at least 48 × 48 CSS pixels where applicable;
   `.home-version` preserves its 24px visual height with an expanded 48 × 48px
