@@ -107,8 +107,8 @@ Two things were added during planning review, both agreed on beforehand:
 
 ## Release and cache versions
 
-The home-screen label is the user-facing application release (`v13.4`). The
-Service Worker cache name (`expense-tracker-v46`) is an independent cache
+The home-screen label is the user-facing application release (`v13.5`). The
+Service Worker cache name (`expense-tracker-v48`) is an independent cache
 revision, not a second spelling of the application version. Increment the cache
 revision whenever an app-shell asset or Service Worker caching behavior changes;
 update the app version when publishing a user-facing release.
@@ -129,6 +129,13 @@ update the app version when publishing a user-facing release.
 - The Home version badge stays visually 24px tall while expanding its transparent hit target to 48 × 48 CSS pixels. Tapping it checks online status, shows a confirmation dialog, and probes server reachability before clearing cached assets.
 
 ## Changelog
+
+**v13.5 — Audit Remediation, Data Safety, Dark-Mode Contrast & Accessibility**
+- **Data Safety & Backup**: Blocked misleading empty backups during recovery/mid-session corruption via `Store.exportBackupSafe()`; raised backup cap to `16 MB` with compact JSON above `1 MiB`; made `Store.commitTheme()` atomic; re-validated cross-tab `storage` events (including `localStorage.clear()` and `MIGRATION_FAILED`); surfaced non-blocking warnings on failed post-save metadata writes.
+- **PWA & Offline Reliability**: Switched versioned `APP_SHELL` entries to Cache-First (preventing mixed-version caches and wasted fetches); bypassed SW cache for `no-store`/`reload`/`?probe`/`?cache-bust`; query-busted and JSON-validated the Force Update probe to reject captive portals; added pre-paint `js/theme-boot.js` to avoid light flash in dark mode.
+- **Core Accuracy & Product Logic**: Added midnight rollover for Add Expense and stale `"Today"` refresh for `expensesList`/`calendarView`/`spendingInsights`; normalized shorthand decimals (`"100."`, `".5"`) on submit; switched current-month Spending Insights to like-for-like month-to-date comparison; protected majority merchant rules and restored exact prior rule/`lastCategory` on Undo; upgraded Search to multi-term AND matching with range hint; added overdue count & confirmed `Skip All` for recurring presets; capped Edit date picker at today for normal records while preserving imported tomorrow dates.
+- **Accessibility, Contrast & Cleanup**: Derived `--accent-contrast` / `--accent-dark-contrast` from relative luminance; darkened Crisp Sky (`#0369A1`) and Warm Sand (`#B45309`) for WCAG AA; added dark-mode `--on-danger`, `--danger-text`, and dark-alpha `--toast-error-action-*` tokens (preserving Undo legibility); synced dark `theme-color` to `--surface`; added focus trap, inert background, and focus restore for all 6 Add Expense bottom sheets; fixed IME/Cancel `Enter` handling; expanded `.amount-hero__clear` and `.amount-eval-btn` hit areas to 48px without clipping; bumped sheet/header buttons to 48px; stripped `action`/`view` in `navigate()`; added sandboxed-frame blocking; removed 21 dead CSS classes; added `Store.getExpenseSnapshot()` and debounced suggestions.
+- Updated user-facing release label to `v13.5`; Service Worker cache revision advanced to `expense-tracker-v48`.
 
 **v13.4 — Column-Sorted All Categories & Consolidated Home Menu**
 - **All Categories Bottom Sheet (`Add Expense → More…`)**: Sorted categories alphabetically by display label top-to-bottom in the left column, then top-to-bottom in the right column (`.sheet-cat-col`), keeping stored names untouched in `data-category`. Left-aligned text on all category buttons in the sheet.

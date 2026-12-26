@@ -1,10 +1,11 @@
 // App release and cache revision are independent; increment the cache revision when app-shell assets or SW behavior change.
 const CACHE_PREFIX = 'expense-tracker-';
-const CACHE_NAME = 'expense-tracker-v46';
+const CACHE_NAME = 'expense-tracker-v48';
 const CORE_SHELL = [
   './',
   './index.html',
   './css/style.css',
+  './js/theme-boot.js',
   './js/store.js',
   './js/calc.js',
   './js/rules.js',
@@ -21,6 +22,7 @@ const OPTIONAL_SHELL = [
   './icons/icon-maskable-512.png'
 ];
 const APP_SHELL = CORE_SHELL.concat(OPTIONAL_SHELL);
+const SHELL_REQUEST_URLS = new Set(APP_SHELL.map(url => new URL(url, self.location.href).href));
 
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -43,11 +45,19 @@ self.addEventListener('activate', event => {
   );
 });
 
-// Stale-While-Revalidate with exact URL matching and a tracked update lifetime.
+// Cache-First for immutable versioned APP_SHELL entries; Stale-While-Revalidate for lazy runtime assets.
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  if (
+    event.request.cache === 'no-store' ||
+    event.request.cache === 'reload' ||
+    url.searchParams.has('probe') ||
+    url.searchParams.has('cache-bust')
+  ) {
+    return;
+  }
 
   const cachePromise = caches.open(CACHE_NAME).catch(error => {
     console.warn('Service worker cache open failed:', error);
@@ -59,6 +69,27 @@ self.addEventListener('fetch', event => {
       console.warn('Service worker cache read failed:', error);
       return null;
     });
+
+  if (SHELL_REQUEST_URLS.has(url.href)) {
+    event.respondWith(cachedResponsePromise.then(cached => {
+      if (cached) return cached;
+      return fetch(event.request).catch(error => {
+        console.warn('Service worker shell miss fetch failed:', error);
+        return new Response('Offline', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+      });
+    }).catch(error => {
+      console.warn('Service worker response failed:', error);
+      return new Response('Offline', {
+        status: 503,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      });
+    }));
+    return;
+  }
+
   const updatePromise = fetch(event.request)
     .then(networkResponse => {
       if (!(networkResponse && networkResponse.status === 200 && networkResponse.type !== 'opaque')) {

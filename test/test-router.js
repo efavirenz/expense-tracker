@@ -117,18 +117,33 @@ function createHarness(options = {}) {
     return el;
   };
 
+  const docListeners = {};
   const document = {
     body: new FakeElement('body'),
     documentElement: new FakeElement('html'),
     activeElement: null,
+    hidden: false,
     title: '',
+    addEventListener(type, fn) {
+      if (!docListeners[type]) docListeners[type] = [];
+      docListeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      if (!docListeners[type]) return;
+      docListeners[type] = docListeners[type].filter(f => f !== fn);
+    },
+    dispatchEvent(evt) {
+      evt.target = evt.target || document;
+      evt.preventDefault = evt.preventDefault || (() => { evt.defaultPrevented = true; });
+      (docListeners[evt.type] || []).slice().forEach(fn => fn(evt));
+    },
     createElement(tag) {
       const el = new FakeElement(tag);
       el._doc = document;
       return el;
     },
     getElementById(id) {
-      return elements.get(id) || null;
+      return modalElements.get(id) || elements.get(id) || null;
     },
     querySelector(sel) {
       if (sel === '.app-header') return headerEl;
@@ -153,7 +168,23 @@ function createHarness(options = {}) {
   const quickTypeOpenBtn = reg('quickTypeOpenBtn', 'button');
   const addMoreMenuBtn = reg('addMoreMenuBtn', 'button');
   const toastEl = reg('toast', 'div');
+  const origInnerSetter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'innerHTML').set;
   const modalRoot = reg('modalRoot', 'div');
+  const modalElements = new Map();
+  Object.defineProperty(modalRoot, 'innerHTML', {
+    get() { return modalRoot._innerHTML; },
+    set(val) {
+      origInnerSetter.call(modalRoot, val);
+      modalElements.clear();
+      const mRe = /<(?:div|button|p|input)\b[^>]*\bid="([^"]+)"[^>]*>/g;
+      let mm;
+      while ((mm = mRe.exec(modalRoot._innerHTML)) !== null) {
+        const mel = new FakeElement('button', mm[1]);
+        mel._doc = document;
+        modalElements.set(mm[1], mel);
+      }
+    }
+  });
   const headerEl = new FakeElement('header');
   headerEl._doc = document;
   const themeMeta = new FakeElement('meta');
@@ -161,7 +192,6 @@ function createHarness(options = {}) {
 
   // Dynamic elements synced whenever appEl.innerHTML is rendered.
   let formButtons = [];
-  const origInnerSetter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'innerHTML').set;
   const syncAppDom = () => {
     formButtons = [];
     // Clear previous screen-local IDs (keep shell IDs).
@@ -291,6 +321,9 @@ function createHarness(options = {}) {
     },
     onStoreUpdated: null
   };
+  if (options.windowTop) window.top = options.windowTop;
+  if (options.windowSelf) window.self = options.windowSelf;
+  if (options.caches) window.caches = options.caches;
 
   const setTimeoutFn = (fn, ms) => {
     const id = nextTimerId++;
@@ -304,7 +337,9 @@ function createHarness(options = {}) {
     localStorage,
     window,
     document,
-    navigator: { onLine: options.onLine !== false },
+    navigator: options.navigator || { onLine: options.onLine !== false },
+    caches: options.caches,
+    fetch: options.fetch,
     Intl,
     Date,
     Math,
@@ -348,7 +383,7 @@ function createHarness(options = {}) {
     el.dataset = { action, ...dataset };
     appEl.dispatchEvent({ type: 'click', target: { closest: () => el } });
   };
-  appEl.listeners.click = appEl.listeners.click.map(orig => orig);
+  appEl.listeners.click = (appEl.listeners.click || []).map(orig => orig);
 
   return {
     Store,
@@ -369,10 +404,15 @@ function createHarness(options = {}) {
     importSlipBtn,
     quickTypeOpenBtn,
     addMoreMenuBtn,
+    themeMeta,
     searchBtn,
     homeBtn,
     downloads,
-    getEl: (id) => elements.get(id) || null,
+    backing,
+    getEl: (id) => modalElements.get(id) || elements.get(id) || null,
+    emitStorage(key) {
+      (winListeners.storage || []).slice().forEach(fn => fn({ key }));
+    },
     clickAction,
     flushPopstates() {
       while (pendingPopstates.length) {
@@ -1414,6 +1454,258 @@ console.log('--- Running Router & UI Tests ---');
     assert(h3.Store.getTheme() === 'amoled-black' && h3.Store.getAccentColor() === '#0A84FF', 'Themes: Save persists selected dark preset and accent color');
     assert(h3.document.documentElement.getAttribute('data-theme') === 'amoled-black', 'Themes: saved dark theme remains active after navigating back');
     h3.clearTimers();
+  }
+
+  // 27. Toast sizing and dark-mode Undo contrast tokens
+  {
+    const css = fs.readFileSync(path.join(__dirname, '../css/style.css'), 'utf8');
+    const getBlock = (selector) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+      return m ? m[1] : '';
+    };
+    const toastBlock = getBlock('.toast');
+    assert(
+      /left:\s*16px;/.test(toastBlock) &&
+      /right:\s*16px;/.test(toastBlock) &&
+      /width:\s*fit-content;/.test(toastBlock) &&
+      /max-width:\s*min\(calc\(100% - 32px\),\s*448px\);/.test(toastBlock) &&
+      !/left:\s*50%/.test(toastBlock),
+      'Toast: uses full-width centering with fit-content instead of left: 50% shrink cap'
+    );
+
+    const undoBlock = getBlock('.toast__undo');
+    const undoActiveBlock = getBlock('.toast__undo:active');
+    assert(
+      /color:\s*inherit;/.test(undoBlock) &&
+      /background:\s*var\(--toast-action-bg\);/.test(undoBlock) &&
+      /border:\s*1px solid var\(--toast-action-border\);/.test(undoBlock) &&
+      !/#FFFFFF/i.test(undoBlock) &&
+      /background:\s*var\(--toast-action-bg-active\);/.test(undoActiveBlock),
+      'Toast: Undo button uses theme-aware action tokens and inherits toast text color'
+    );
+
+    for (const theme of ['midnight-slate', 'amoled-black', 'forest-night', 'nordic-dusk', 'espresso-dark']) {
+      const block = getBlock(`[data-theme="${theme}"]`);
+      assert(
+        /--toast-action-bg:\s*rgba\(0,\s*0,\s*0,/.test(block) &&
+        /--toast-action-bg-active:\s*rgba\(0,\s*0,\s*0,/.test(block) &&
+        /--toast-action-border:\s*rgba\(0,\s*0,\s*0,/.test(block),
+        `Toast: dark theme ${theme} defines dark-tinted action tokens`
+      );
+    }
+
+    const errorBlock = getBlock('.toast--error');
+    assert(
+      /--toast-action-bg:\s*var\(--toast-error-action-bg/.test(errorBlock) &&
+      /--toast-action-bg-active:\s*var\(--toast-error-action-bg-active/.test(errorBlock) &&
+      /--toast-action-border:\s*var\(--toast-error-action-border/.test(errorBlock),
+      'Toast: error toast delegates action tokens to theme-aware --toast-error-action-* vars'
+    );
+    for (const theme of ['midnight-slate', 'amoled-black', 'forest-night', 'nordic-dusk', 'espresso-dark']) {
+      const block = getBlock(`[data-theme="${theme}"]`);
+      assert(
+        /--on-danger:\s*#1C1C1E;/.test(block) &&
+        /--danger-text:\s*#FCA5A5;/.test(block) &&
+        /--toast-error-action-bg:\s*rgba\(0,\s*0,\s*0,/.test(block),
+        `Toast: dark theme ${theme} defines dark --on-danger and dark-alpha error action tokens`
+      );
+    }
+  }
+
+  // 28. Remediation regression tests: A-01/N-02, A-02, A-03/N-07, A-04, A-08, A-12, A-15, A-17, A-18, A-20, N-01, N-03, N-04, N-05
+  {
+    // A-02: Add Expense midnight rollover across 2 consecutive midnights + preserves manual date
+    const hDate = createHarness();
+    const realToday = hDate.Store.todayISO();
+    const addDays = (iso, delta) => {
+      const [y, m, d] = iso.split('-').map(Number);
+      const dt = new Date(y, m - 1, d + delta);
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    };
+    const day1 = addDays(realToday, 1);
+    const day2 = addDays(realToday, 2);
+    hDate.clickAction('nav', { view: 'addExpense' });
+    hDate.Store.todayISO = () => day1;
+    hDate.document.hidden = false;
+    hDate.document.dispatchEvent({ type: 'visibilitychange' });
+    assert(hDate.getEl('expDate').value === day1 && hDate.getEl('expDate').max === day1, 'A-02: date value and max roll forward after first midnight');
+    hDate.Store.todayISO = () => day2;
+    hDate.document.dispatchEvent({ type: 'visibilitychange' });
+    assert(hDate.getEl('expDate').value === day2 && hDate.getEl('expDate').max === day2, 'A-02: date rolls forward again after second midnight');
+    hDate.getEl('expDate').value = realToday;
+    const day3 = addDays(realToday, 3);
+    hDate.Store.todayISO = () => day3;
+    hDate.document.dispatchEvent({ type: 'visibilitychange' });
+    assert(hDate.getEl('expDate').value === realToday && hDate.getEl('expDate').max === day3, 'A-02: preserves user-chosen date while still advancing max');
+    hDate.clearTimers();
+
+    // A-03 & N-07: theme presets meet WCAG AA with computed --accent-contrast and dark theme-color uses --surface
+    const lum = (hex) => {
+      const c = hex.replace('#', '');
+      const v = [0, 2, 4].map(i => parseInt(c.slice(i, i + 2), 16) / 255).map(x => x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
+      return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+    };
+    const ratio = (a, b) => {
+      const l1 = lum(a); const l2 = lum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const allPresets = [
+      ['classic-light', '#0866CB', 'light'], ['crisp-sky', '#0369A1', 'light'], ['matcha-mint', '#15803D', 'light'],
+      ['warm-sand', '#B45309', 'light'], ['rose-quartz', '#BE185D', 'light'], ['midnight-slate', '#3B9EFF', 'dark'],
+      ['amoled-black', '#0A84FF', 'dark'], ['forest-night', '#34D399', 'dark'], ['nordic-dusk', '#818CF8', 'dark'],
+      ['espresso-dark', '#F59E0B', 'dark']
+    ];
+    for (const [id, hex, mode] of allPresets) {
+      const fg = lum(hex) <= 0.2043 ? '#FFFFFF' : '#1C1C1E';
+      assert(ratio(fg, hex) >= 4.5, `A-03: preset ${id} (${hex}) meets WCAG AA >= 4.5:1 with ${fg}`);
+    }
+    const hTheme = createHarness();
+    hTheme.clickAction('nav', { view: 'changeColor' });
+    const darkCard = new FakeElement('button');
+    darkCard.dataset = { themePreset: 'amoled-black' };
+    hTheme.getEl('changeColorForm').dispatchEvent({ type: 'click', target: { closest: () => darkCard } });
+    assert(hTheme.themeMeta.getAttribute('content') === '#161618', 'N-07: dark theme sets meta theme-color to dark --surface');
+    hTheme.clearTimers();
+
+    // A-04: majority-safe rule learning & exact Undo rollback (prevRule + prevLastCategory)
+    const hRule = createHarness();
+    hRule.Store.addExpense({ date: hRule.Store.todayISO(), amount: 50, category: 'Groceries🛒', merchant: 'Villa', note: '' });
+    hRule.Store.addExpense({ date: hRule.Store.todayISO(), amount: 60, category: 'Groceries🛒', merchant: 'Villa', note: '' });
+    hRule.Store.setCategoryRule('Villa', 'Groceries🛒');
+    hRule.Store.setPreferences({ lastCategory: 'Groceries🛒' });
+    hRule.clickAction('nav', { view: 'addExpense' });
+    hRule.getEl('expAmount').value = '40';
+    hRule.getEl('expCategory').value = 'Transportation🚗';
+    hRule.getEl('expMerchant').value = 'Villa';
+    hRule.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+    assert(hRule.Store.getCategoryRules().find(r => r.merchant === 'Villa').category === 'Groceries🛒', 'A-04: one-off expense does not overwrite majority rule');
+    const undoBtn = (hRule.toastEl.children || []).find(c => c && c.id === 'toastUndoBtn');
+    undoBtn.click();
+    assert(hRule.Store.getPreferences().lastCategory === 'Groceries🛒', 'A-04: Undo restores previous lastCategory preference');
+    hRule.clearTimers();
+
+    // A-08: IME Enter ignored on Quick Type
+    const hIme = createHarness();
+    hIme.clickAction('nav', { view: 'addExpense' });
+    hIme.getEl('nlQuickInput').value = 'coffee 65';
+    hIme.getEl('nlQuickInput').dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true });
+    assert(hIme.getEl('expAmount').value === '', 'A-08: Enter during IME composition does not apply quick entry');
+    hIme.clearTimers();
+
+    // N-01: exportBackup during mid-session corruption blocks download and shows recovery
+    const hExp = createHarness();
+    hExp.clickAction('nav', { view: 'backup' });
+    hExp.backing.expenseApp_expenses_v1 = '{bad';
+    hExp.emitStorage('expenseApp_expenses_v1');
+    hExp.clickAction('exportBackup');
+    assert(hExp.downloads.length === 0 && hExp.titleEl.textContent === 'Data Recovery Required', 'N-01: exportBackup blocks empty download and shows recovery screen');
+    hExp.clearTimers();
+
+    // N-03: bottom sheet focus restore on close
+    const hSheet = createHarness();
+    hSheet.clickAction('nav', { view: 'addExpense' });
+    const opener = hSheet.getEl('datePickerBtn');
+    opener.focus();
+    hSheet.clickAction('openDateSheet');
+    assert(hSheet.getEl('dateSheet').hidden === false, 'N-03: date sheet opens');
+    hSheet.clickAction('closeSheet');
+    assert(hSheet.getEl('dateSheet').hidden === true && hSheet.document.activeElement === opener, 'N-03: closing sheet restores focus to opener');
+    hSheet.clearTimers();
+
+    // N-04: shorthand decimals "100." and ".5" save cleanly on Add Expense
+    const hDec = createHarness();
+    hDec.clickAction('nav', { view: 'addExpense' });
+    hDec.getEl('expAmount').value = '100.';
+    hDec.getEl('expCategory').value = 'Groceries🛒';
+    hDec.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+    assert(hDec.Store.getExpenses().length === 1 && hDec.Store.getExpenses()[0].amount === 100, 'N-04: trailing decimal "100." normalizes and saves as 100');
+    hDec.clickAction('nav', { view: 'addExpense' });
+    hDec.getEl('expAmount').value = '.5';
+    hDec.getEl('expCategory').value = 'Groceries🛒';
+    hDec.getEl('expenseForm').dispatchEvent({ type: 'submit' });
+    assert(hDec.Store.getExpenses().length === 2 && hDec.Store.getExpenses()[1].amount === 0.5, 'N-04: leading decimal ".5" normalizes and saves as 0.5');
+    hDec.clearTimers();
+
+    // A-12 & A-20: CSS hit areas unclipped and zero dead CSS classes
+    const css = fs.readFileSync(path.join(__dirname, '../css/style.css'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(__dirname, '../js/app.js'), 'utf8');
+    const idxHtml = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+    assert(/\.amount-hero__top\s*\{[^}]*overflow:\s*visible;/.test(css), 'A-12: .amount-hero__top uses overflow: visible so ::after hit areas are not clipped');
+    assert(/\.amount-hero__clear::after/.test(css) && /\.amount-eval-btn::after/.test(css), 'A-12: hero clear and eval buttons define expanded ::after hit areas');
+    const combined = appSrc + '\n' + idxHtml;
+    const classes = new Set();
+    for (const m of css.matchAll(/\.([a-zA-Z_][a-zA-Z0-9_-]*)/g)) {
+      if (!/^\d/.test(m[1])) classes.add(m[1]);
+    }
+    const unused = Array.from(classes).filter(cls => {
+      const re = new RegExp(`(?<![a-zA-Z0-9_-])${cls.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')}(?![a-zA-Z0-9_-])`);
+      return !re.test(combined);
+    });
+    assert(unused.length === 0, `A-20: zero unused CSS classes remain (found: ${unused.join(', ')})`);
+
+    // A-15: Edit Expense caps normal record at today, keeps imported tomorrow valid
+    const hEdit = createHarness();
+    const tdy = hEdit.Store.todayISO();
+    const tmr = hEdit.Store.tomorrowISO();
+    const addRes = hEdit.Store.addExpense({ date: tdy, amount: 10, category: 'Groceries🛒', merchant: '', note: '' });
+    hEdit.clickAction('nav', { view: 'expenseEdit', id: addRes.record.id });
+    assert(hEdit.getEl('editDate').getAttribute('max') === tdy, 'A-15: Edit Expense caps normal record maxDate at today');
+    const tmrEnv = createHarness({
+      initialStorage: {
+        expenseApp_categories_v1: JSON.stringify(['Groceries🛒']),
+        expenseApp_expenses_v1: JSON.stringify([{ id: 'imp-tmr', date: tmr, amount: 20, category: 'Groceries🛒', merchant: '', note: '' }])
+      }
+    });
+    tmrEnv.clickAction('nav', { view: 'expenseEdit', id: 'imp-tmr' });
+    assert(tmrEnv.getEl('editDate').getAttribute('max') === tmr, 'A-15: Edit Expense keeps imported tomorrow record editable');
+    hEdit.clearTimers();
+    tmrEnv.clearTimers();
+
+    // A-17: navigate() strips action and duplicate view from history.state
+    const hNav = createHarness();
+    hNav.clickAction('nav', { view: 'expensesList', month: '2026-12' });
+    const topState = hNav.historyEntries[hNav.historyEntries.length - 1].stack.slice(-1)[0];
+    assert(!('action' in topState) && topState.view === 'expensesList' && topState.month === '2026-12', 'A-17: navigate strips action key from history.state');
+    hNav.clearTimers();
+
+    // A-18: sandboxed frame throws SecurityError -> blocks interactive UI mount
+    const hFrame = createHarness({
+      windowTop: {
+        set location(_) { throw new Error('SecurityError'); }
+      },
+      windowSelf: { location: 'http://localhost:8000/' }
+    });
+    assert(hFrame.appEl.textContent.includes('open Expense Tracker directly'), 'A-18: sandboxed iframe blocks interactive mount');
+    hFrame.clearTimers();
+
+    // A-01 / N-02: Force Update rejects captive-portal HTTP 200 HTML and keeps offline cache intact
+    let deletedAny = false;
+    let probedUrl = '';
+    const hFu = createHarness({
+      navigator: {
+        onLine: true,
+        serviceWorker: { async getRegistration() { return { async unregister() { deletedAny = true; } }; } }
+      },
+      caches: {
+        async keys() { return ['expense-tracker-v48']; },
+        async delete() { deletedAny = true; return true; }
+      },
+      fetch: async (url) => {
+        probedUrl = url;
+        return {
+          ok: true,
+          headers: { get: () => 'text/html' },
+          async json() { throw new SyntaxError('Unexpected token <'); }
+        };
+      }
+    });
+    hFu.clickAction('forceUpdate');
+    hFu.getEl('modalYes').click();
+    await new Promise(r => setImmediate(r));
+    assert(probedUrl.includes('manifest.json?probe='), 'N-02: Force Update probe includes query-bust ?probe=');
+    assert(!deletedAny && hFu.toastEl.textContent.includes('Offline cache was kept intact'), 'N-02: Force Update rejects captive-portal HTTP 200 HTML and keeps cache');
+    hFu.clearTimers();
   }
 
   console.log('\n-----------------------------------');

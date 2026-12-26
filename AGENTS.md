@@ -13,7 +13,7 @@ Currency: THB. Target: mobile Safari (iPhone home screen install).
 | Logic        | Vanilla ES6+ JavaScript — no frameworks, no build tools           |
 | Styling      | Vanilla CSS3 with custom properties                               |
 | Data         | `localStorage` (JSON), deep-cloned cache in memory                |
-| PWA          | Service Worker (Stale-While-Revalidate), Web Manifest             |
+| PWA          | Service Worker (Cache-First shell, SWR lazy assets), Web Manifest |
 | Formatting   | `Intl.NumberFormat` (THB), `Intl.DateTimeFormat`                  |
 | Security     | CSP in `<meta>`, `escapeHtml()` for HTML, formula escape for CSV   |
 | Testing      | Node.js zero-dep unit test runner (`node:vm`, `node:fs`)          |
@@ -25,10 +25,11 @@ Currency: THB. Target: mobile Safari (iPhone home screen install).
 expense_tracker/
 ├── index.html            # App shell, meta tags, script loader
 ├── manifest.json         # PWA manifest (standalone, icons, theme)
-├── service-worker.js     # Offline cache (key: expense-tracker-v46)
+├── service-worker.js     # Offline cache (key: expense-tracker-v48)
 ├── css/
 │   └── style.css         # Mobile-first styles, CSS variables, BEM-ish
 ├── js/
+│   ├── theme-boot.js     # Pre-paint theme & theme-color bootstrap (IIFE)
 │   ├── store.js          # Data layer (IIFE). CRUD, search, CSV, backup/restore
 │   ├── calc.js           # Decimal-safe arithmetic evaluator & keypad helper (IIFE)
 │   ├── rules.js          # Deterministic local category suggestion engine (IIFE)
@@ -88,7 +89,7 @@ node test/test-sw.js
    `rules.js` exposes `CategoryRules`, `nlp.js` exposes `ExpenseParser`,
    `slip-ocr.js` exposes `SlipOCR`, and `app.js` exposes router + UI.
    Do not convert to ES modules unless explicitly asked.
-3. **Load order matters** — `index.html` loads: `store.js` → `calc.js` → `rules.js` → `nlp.js` → `slip-ocr.js` → `app.js` → `sw-register.js`.
+3. **Load order matters** — `index.html` loads: `theme-boot.js` (in `<head>`) → `store.js` → `calc.js` → `rules.js` → `nlp.js` → `slip-ocr.js` → `app.js` → `sw-register.js`.
 4. **Event delegation** — single click listener on `#app` using `data-action` attributes.
    Add new actions via `data-action="yourAction"`, not new event listeners.
 5. **Return structured results** — Store mutations return `{ ok: true }` or
@@ -118,11 +119,14 @@ node test/test-sw.js
     silently rounding. Arithmetic expressions evaluated by `AmountCalc` truncate
     final results with more than two decimal places toward zero (no rounding
     up/down) in both live preview and on save while keeping intermediate math exact.
-12. **Backup compatibility** — export schema version 4 (5 MB UTF-8 byte cap,
-    includes optional `favorites`, `preferences`, `categoryRules`, `recurringPresets`, and `theme`); continue supporting version 1, 2, and 3
+12. **Backup compatibility** — export schema version 4 (16 MB UTF-8 byte cap,
+    compact JSON above 1 MiB, includes optional `favorites`, `preferences`, `categoryRules`, `recurringPresets`, and `theme`); continue supporting version 1, 2, and 3
     imports through explicit legacy migration. Preserve virtual orphan expenses
     using the v3/v4 `removedCategoryPolicy` marker and single-use
     `removedExpenseIds` list, and enforce case-insensitive reserved-category checks.
+    `addExpense` rejects dates after today; `updateExpense` and `importBackup`
+    intentionally tolerate up to `tomorrowISO()` for timezone-skew round trips
+    (the Edit UI caps normal records at today).
 13. **Router history** — keep the in-memory screen stack synchronized with History API
     `pushState` / `replaceState` using session-scoped entry indices and handle
     `popstate` for Browser Back/Forward. Sanitize restored route params and
@@ -138,8 +142,8 @@ node test/test-sw.js
 
 ## Release and PWA Conventions
 
-- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v13.4`).
-- The Service Worker cache revision is independent (`expense-tracker-v46`).
+- The user-facing release label is `APP_VERSION` in `js/app.js` (currently `v13.5`).
+- The Service Worker cache revision is independent (`expense-tracker-v48`).
   Increment it whenever an app-shell asset or Service Worker caching behavior changes.
 - Cache cleanup and Force Update must remain scoped to the `expense-tracker-` cache
   namespace and this app's Service Worker registration; do not clear origin-wide caches
@@ -152,7 +156,9 @@ node test/test-sw.js
 - Keep `CORE_SHELL` / `OPTIONAL_SHELL` / `APP_SHELL` synchronized with added,
   removed, or renamed assets (including dedicated maskable icons). Keep
   `vendor/tesseract/` intentionally outside `CORE_SHELL` so it is lazy-loaded
-  on demand and cached via Stale-While-Revalidate.
+  on demand and cached via Stale-While-Revalidate. Versioned `APP_SHELL` entries
+  are served Cache-First (never overwritten in place); requests opting out of
+  caches (`no-store`, `reload`, `?probe`, `?cache-bust`) bypass the worker.
 
 ## Styling Conventions
 
@@ -166,11 +172,13 @@ node test/test-sw.js
   restriction).
 - Keep interactive touch targets at least 48 × 48 CSS pixels where applicable;
   `.home-version` preserves its 24px visual height with an expanded 48 × 48px
-  transparent hit area (`::after`). Summary Category and Merchant links are
-  intentional compact exceptions at 40px and 36px respectively. On the
-  single-screen `Add Expense` view, `.meta-pill` (44px) and `.fav-chip` (36px)
-  are intentional compact exceptions to keep the amount, categories, keypad,
-  and Save bar visible without scrolling.
+  transparent hit area (`::after`). On `Add Expense`, `.amount-hero__clear`
+  (36×36 visual) and `.amount-eval-btn` (40×32 visual) also expand to 48 × 48px
+  via `::after` inside `overflow: visible` `.amount-hero__top`. Summary Category
+  and Merchant links are intentional compact exceptions at 40px and 36px
+  respectively. On the single-screen `Add Expense` view, `.meta-pill` (44px) and
+  `.fav-chip` (36px) are intentional compact exceptions to keep the amount,
+  categories, keypad, and Save bar visible without scrolling.
 - Search month fields stack vertically on narrow screens and return to a row at
   the 480px breakpoint; preserve this responsive behavior.
 - Summary merchant names use 15px text; merchant amounts retain their own table

@@ -66,7 +66,10 @@ const Store = (function () {
   const MAX_CATEGORY_RULES = MAX_LABELS;
   const MAX_TEXT_LENGTH = 500;
   const MAX_AMOUNT = Number.MAX_SAFE_INTEGER / 100;
-  const MAX_BACKUP_BYTES = 5 * 1024 * 1024;
+  const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
+  const MAX_BACKUP_MB = Math.round(MAX_BACKUP_BYTES / (1024 * 1024));
+  const COMPACT_BACKUP_THRESHOLD_BYTES = 1024 * 1024;
+  const REVALIDATABLE_CODES = new Set(['INVALID_STORED_DATA', 'INVALID_JSON', 'INVALID_DATA_SHAPE', 'MIGRATION_FAILED']);
   const SAFE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
   const HEX_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
   const RESERVED_CATEGORY_LOWER = RESERVED_CATEGORY.toLowerCase();
@@ -150,13 +153,18 @@ const Store = (function () {
     catch (error) { return storageError(error, 'update'); }
   }
 
+  function isSatangAmount(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > MAX_AMOUNT) return false;
+    const satang = Math.round(value * 100);
+    if (!Number.isSafeInteger(satang) || satang < 1) return false;
+    return Math.abs(value * 100 - satang) <= 1e-7;
+  }
+
   function isValidExpenseRecord(expense) {
     if (!expense || typeof expense !== 'object' || Array.isArray(expense)) return false;
     if (typeof expense.id !== 'string' || !expense.id.trim() || expense.id.length > 128) return false;
     if (!isValidCalendarDate(expense.date)) return false;
-    if (typeof expense.amount !== 'number' || !Number.isFinite(expense.amount) || expense.amount <= 0 || expense.amount > MAX_AMOUNT) return false;
-    if (!Number.isSafeInteger(Math.round(expense.amount * 100)) || Math.round(expense.amount * 100) < 1) return false;
-    if (Math.abs(expense.amount * 100 - Math.round(expense.amount * 100)) > 1e-7) return false;
+    if (!isSatangAmount(expense.amount)) return false;
     if (typeof expense.category !== 'string' || !expense.category.trim() || expense.category.length > 100) return false;
     if (expense.merchant !== undefined && expense.merchant !== null && (typeof expense.merchant !== 'string' || expense.merchant.length > 100)) return false;
     if (expense.note !== undefined && expense.note !== null && (typeof expense.note !== 'string' || expense.note.length > MAX_TEXT_LENGTH)) return false;
@@ -169,11 +177,7 @@ const Store = (function () {
     if (!fav || typeof fav !== 'object' || Array.isArray(fav)) return false;
     if (typeof fav.id !== 'string' || !fav.id.trim() || fav.id.length > 128) return false;
     if (typeof fav.name !== 'string' || !fav.name.trim() || fav.name.length > 100) return false;
-    if (fav.amount !== undefined && fav.amount !== null) {
-      if (typeof fav.amount !== 'number' || !Number.isFinite(fav.amount) || fav.amount <= 0 || fav.amount > MAX_AMOUNT) return false;
-      if (!Number.isSafeInteger(Math.round(fav.amount * 100)) || Math.round(fav.amount * 100) < 1) return false;
-      if (Math.abs(fav.amount * 100 - Math.round(fav.amount * 100)) > 1e-7) return false;
-    }
+    if (fav.amount !== undefined && fav.amount !== null && !isSatangAmount(fav.amount)) return false;
     if (typeof fav.category !== 'string' || fav.category.length > 100 || isReservedCategoryName(fav.category)) return false;
     if (fav.merchant !== undefined && fav.merchant !== null && (typeof fav.merchant !== 'string' || fav.merchant.length > 100)) return false;
     if (fav.note !== undefined && fav.note !== null && (typeof fav.note !== 'string' || fav.note.length > MAX_TEXT_LENGTH)) return false;
@@ -200,9 +204,7 @@ const Store = (function () {
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
     if (typeof rec.id !== 'string' || !rec.id.trim() || rec.id.length > 128) return false;
     if (typeof rec.name !== 'string' || !rec.name.trim() || rec.name.length > 100) return false;
-    if (typeof rec.amount !== 'number' || !Number.isFinite(rec.amount) || rec.amount <= 0 || rec.amount > MAX_AMOUNT) return false;
-    if (!Number.isSafeInteger(Math.round(rec.amount * 100)) || Math.round(rec.amount * 100) < 1) return false;
-    if (Math.abs(rec.amount * 100 - Math.round(rec.amount * 100)) > 1e-7) return false;
+    if (!isSatangAmount(rec.amount)) return false;
     if (typeof rec.category !== 'string' || rec.category.length > 100 || isReservedCategoryName(rec.category)) return false;
     if (rec.merchant !== undefined && rec.merchant !== null && (typeof rec.merchant !== 'string' || rec.merchant.length > 100)) return false;
     if (rec.note !== undefined && rec.note !== null && (typeof rec.note !== 'string' || rec.note.length > MAX_TEXT_LENGTH)) return false;
@@ -402,12 +404,24 @@ const Store = (function () {
     window.addEventListener('storage', (event) => {
       if (event.key === null) {
         Object.keys(cache).forEach(key => delete cache[key]);
+        if (recoveryState && REVALIDATABLE_CODES.has(recoveryState.code)) {
+          recoveryState = null;
+          init();
+        }
         mutationVersion += 1;
         if (typeof window.onStoreUpdated === 'function') window.onStoreUpdated();
         return;
       }
       if (KNOWN_KEYS.includes(event.key)) {
         delete cache[event.key];
+        if (
+          recoveryState &&
+          REVALIDATABLE_CODES.has(recoveryState.code) &&
+          (recoveryState.code === 'MIGRATION_FAILED' || recoveryState.keys.includes(event.key))
+        ) {
+          recoveryState = null;
+          init();
+        }
         mutationVersion += 1;
         if (typeof window.onStoreUpdated === 'function') window.onStoreUpdated();
       }
@@ -940,6 +954,18 @@ const Store = (function () {
     return getRecurringPresets().filter(r => !r.paused && r.nextDueDate <= cutoff && r.lastRecordedDueDate !== r.nextDueDate);
   }
 
+  function countOverduePeriods(rec, asOfDateISO) {
+    if (!rec || rec.paused || !isValidCalendarDate(rec.nextDueDate) || !VALID_RECURRING_FREQUENCIES.includes(rec.frequency)) return 0;
+    const cutoff = isValidCalendarDate(asOfDateISO) ? asOfDateISO : todayISO();
+    let date = rec.nextDueDate;
+    let count = 0;
+    while (count < 120 && date && date <= cutoff) {
+      count += 1;
+      date = advanceRecurringDate(date, rec.frequency, rec.anchorDay);
+    }
+    return count;
+  }
+
   function validateRecurringInput(input, excludeId) {
     const src = input || {};
     const validatedName = validateLabelName(src.name, 'recurring preset', 'Please enter a preset name.');
@@ -1071,6 +1097,27 @@ const Store = (function () {
     const res = writeJSON(STORAGE_KEYS.recurring, list);
     if (!res.ok) return res;
     return { ok: true, record };
+  }
+
+  function skipAllOverdueRecurringPeriods(id, asOfDateISO) {
+    if (recoveryState) return { ok: false, code: 'RECOVERY_REQUIRED', error: 'Resolve the storage recovery state before saving data.' };
+    const list = readJSON(STORAGE_KEYS.recurring, []);
+    const idx = list.findIndex(r => r.id === id);
+    if (idx === -1) return { ok: false, code: 'NOT_FOUND', error: 'Recurring preset not found.' };
+    const rec = list[idx];
+    const cutoff = isValidCalendarDate(asOfDateISO) ? asOfDateISO : todayISO();
+    let nextDueDate = rec.nextDueDate;
+    let skippedCount = 0;
+    while (skippedCount < 120 && nextDueDate && nextDueDate <= cutoff) {
+      nextDueDate = advanceRecurringDate(nextDueDate, rec.frequency, rec.anchorDay);
+      skippedCount += 1;
+    }
+    if (skippedCount === 0) return { ok: true, record: rec, skippedCount: 0 };
+    const record = { ...rec, nextDueDate };
+    list[idx] = record;
+    const res = writeJSON(STORAGE_KEYS.recurring, list);
+    if (!res.ok) return res;
+    return { ok: true, record, skippedCount };
   }
 
   function recordRecurringExpense(id, { date, amount, category, merchant, note, expectedDueDate }) {
@@ -1357,8 +1404,20 @@ const Store = (function () {
 
   // ---------- Expenses ----------
 
+  let snapshotVersion = -1;
+  let snapshotExpenses = null;
+
   function getExpenses() {
     return readJSON(STORAGE_KEYS.expenses, []);
+  }
+
+  function getExpenseSnapshot() {
+    if (recoveryState) return Object.freeze([]);
+    if (snapshotVersion !== mutationVersion || !snapshotExpenses) {
+      snapshotExpenses = Object.freeze(getExpenses().map(e => Object.freeze(e)));
+      snapshotVersion = mutationVersion;
+    }
+    return snapshotExpenses;
   }
 
   function validateAmount(rawAmount) {
@@ -1495,19 +1554,17 @@ const Store = (function () {
   }
 
   function searchExpenses(startMonth, endMonth, query, sourceExpenses) {
-    const q = (query || '').trim().toLowerCase();
-    if (!q) return [];
+    const terms = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length) return [];
     const list = Array.isArray(sourceExpenses) ? sourceExpenses : getExpenses();
     return list
       .filter(e => {
         const month = (e.date || '').slice(0, 7);
         if (startMonth && month < startMonth) return false;
         if (endMonth && month > endMonth) return false;
-        return (e.category || '').toLowerCase().includes(q)
-            || (e.merchant || '').toLowerCase().includes(q)
-            || (e.note || '').toLowerCase().includes(q)
-            || String(e.amount || 0).includes(q)
-            || (e.amount || 0).toFixed(2).includes(q);
+        const amount = Number(e.amount) || 0;
+        const haystack = `${e.category || ''}\n${e.merchant || ''}\n${e.note || ''}\n${amount}\n${amount.toFixed(2)}`.toLowerCase();
+        return terms.every(term => haystack.includes(term));
       })
       .sort(compareExpenseSort);
   }
@@ -1564,15 +1621,20 @@ const Store = (function () {
     return `${String(y).padStart(4, '0')}-${String(m - 1).padStart(2, '0')}`;
   }
 
-  function getSpendingInsights(yyyyMm) {
+  function getSpendingInsights(yyyyMm, opts) {
     const valid = typeof yyyyMm === 'string' && /^\d{4}-\d{2}$/.test(yyyyMm) && (() => {
       const m = Number(yyyyMm.split('-')[1]);
       return m >= 1 && m <= 12;
     })();
-    const month = valid ? yyyyMm : currentMonthISO();
+    const asOf = (opts && isValidCalendarDate(opts.asOfDateISO)) ? opts.asOfDateISO : todayISO();
+    const month = valid ? yyyyMm : asOf.slice(0, 7);
     const prevMonth = getPreviousMonthISO(month);
+    const isCurrentMonth = month === asOf.slice(0, 7);
+    const [py, pm] = prevMonth.split('-').map(Number);
+    const elapsedDay = isCurrentMonth ? Math.min(Number(asOf.slice(8, 10)), daysInMonthFor(py, pm)) : null;
     const currentItems = getExpensesForMonth(month);
-    const prevItems = getExpensesForMonth(prevMonth);
+    const prevItems = getExpensesForMonth(prevMonth)
+      .filter(e => !isCurrentMonth || Number(e.date.slice(8, 10)) <= elapsedDay);
     const currentTotal = grandTotal(currentItems);
     const prevTotal = grandTotal(prevItems);
     const deltaAmount = Math.round((currentTotal - prevTotal) * 100) / 100;
@@ -1632,6 +1694,8 @@ const Store = (function () {
     return {
       month,
       prevMonth,
+      comparisonBasis: isCurrentMonth ? 'month-to-date' : 'full-month',
+      elapsedDay,
       currency: 'THB',
       currentTotal,
       prevTotal,
@@ -1723,7 +1787,14 @@ const Store = (function () {
 
   // ---------- JSON backup / restore ----------
 
-  function exportBackup() {
+  function exportBackupSafe() {
+    if (recoveryState) {
+      return {
+        ok: false,
+        code: 'RECOVERY_REQUIRED',
+        error: 'Storage needs recovery. Export raw recovery data instead.'
+      };
+    }
     beginReadBatch();
     try {
       const payload = {
@@ -1742,15 +1813,29 @@ const Store = (function () {
         accentColor: getAccentColor(),
         theme: getTheme()
       };
-      return JSON.stringify(payload, null, 2);
+      if (recoveryState) {
+        return {
+          ok: false,
+          code: recoveryState.code || 'RECOVERY_REQUIRED',
+          error: recoveryState.message || 'Storage needs recovery. Export raw recovery data instead.'
+        };
+      }
+      const pretty = JSON.stringify(payload, null, 2);
+      const content = utf8ByteLength(pretty) > COMPACT_BACKUP_THRESHOLD_BYTES ? JSON.stringify(payload) : pretty;
+      return { ok: true, content };
     } finally {
       endReadBatch();
     }
   }
 
+  function exportBackup() {
+    const res = exportBackupSafe();
+    return res.ok ? res.content : null;
+  }
+
   function importBackup(jsonString) {
     if (typeof jsonString !== 'string' || utf8ByteLength(jsonString) > MAX_BACKUP_BYTES) {
-      return { ok: false, code: 'BACKUP_TOO_LARGE', error: 'Backup file is too large to restore (maximum 5 MB).' };
+      return { ok: false, code: 'BACKUP_TOO_LARGE', error: `Backup file is too large to restore (maximum ${MAX_BACKUP_MB} MB).` };
     }
     let data;
     try { data = JSON.parse(jsonString); }
@@ -1813,9 +1898,7 @@ const Store = (function () {
       if (!source || typeof source !== 'object' || Array.isArray(source) ||
           (source.id !== undefined && (typeof source.id !== 'string' || !SAFE_ID_PATTERN.test(source.id))) ||
           typeof source.date !== 'string' || !isValidCalendarDate(source.date) || source.date > tomorrowISO() ||
-          typeof source.amount !== 'number' || !Number.isFinite(source.amount) || source.amount <= 0 || source.amount > MAX_AMOUNT ||
-          !Number.isSafeInteger(Math.round(source.amount * 100)) || Math.round(source.amount * 100) < 1 ||
-          Math.abs(source.amount * 100 - Math.round(source.amount * 100)) > 1e-7 ||
+          !isSatangAmount(source.amount) ||
           typeof source.category !== 'string' || !source.category.trim() || source.category.length > 100 ||
           (source.merchant !== undefined && source.merchant !== null && (typeof source.merchant !== 'string' || source.merchant.length > 100)) ||
           (source.note !== undefined && source.note !== null && (typeof source.note !== 'string' || source.note.length > MAX_TEXT_LENGTH)) ||
@@ -1883,11 +1966,7 @@ const Store = (function () {
         if (!source || typeof source !== 'object' || Array.isArray(source) ||
             (source.id !== undefined && (typeof source.id !== 'string' || !SAFE_ID_PATTERN.test(source.id))) ||
             typeof source.name !== 'string' || !source.name.trim() || source.name.length > 100 ||
-            (source.amount !== undefined && source.amount !== null && (
-              typeof source.amount !== 'number' || !Number.isFinite(source.amount) || source.amount <= 0 || source.amount > MAX_AMOUNT ||
-              !Number.isSafeInteger(Math.round(source.amount * 100)) || Math.round(source.amount * 100) < 1 ||
-              Math.abs(source.amount * 100 - Math.round(source.amount * 100)) > 1e-7
-            )) ||
+            (source.amount !== undefined && source.amount !== null && !isSatangAmount(source.amount)) ||
             typeof source.category !== 'string' || source.category.length > 100 ||
             (source.merchant !== undefined && source.merchant !== null && (typeof source.merchant !== 'string' || source.merchant.length > 100)) ||
             (source.note !== undefined && source.note !== null && (typeof source.note !== 'string' || source.note.length > MAX_TEXT_LENGTH))) {
@@ -2012,9 +2091,7 @@ const Store = (function () {
         if (!source || typeof source !== 'object' || Array.isArray(source) ||
             (source.id !== undefined && (typeof source.id !== 'string' || !SAFE_ID_PATTERN.test(source.id))) ||
             typeof source.name !== 'string' || !source.name.trim() || source.name.length > 100 ||
-            typeof source.amount !== 'number' || !Number.isFinite(source.amount) || source.amount <= 0 || source.amount > MAX_AMOUNT ||
-            !Number.isSafeInteger(Math.round(source.amount * 100)) || Math.round(source.amount * 100) < 1 ||
-            Math.abs(source.amount * 100 - Math.round(source.amount * 100)) > 1e-7 ||
+            !isSatangAmount(source.amount) ||
             typeof source.category !== 'string' || source.category.length > 100 ||
             (source.merchant !== undefined && source.merchant !== null && (typeof source.merchant !== 'string' || source.merchant.length > 100)) ||
             (source.note !== undefined && source.note !== null && (typeof source.note !== 'string' || source.note.length > MAX_TEXT_LENGTH)) ||
@@ -2158,6 +2235,28 @@ const Store = (function () {
     return writeJSON(STORAGE_KEYS.theme, cleanId);
   }
 
+  function commitTheme(themeId, hex) {
+    if (recoveryState) return { ok: false, code: 'RECOVERY_REQUIRED', error: 'Resolve the storage recovery state before saving data.' };
+    if (typeof themeId !== 'string') {
+      return { ok: false, code: 'VALIDATION', error: 'Invalid theme selection.' };
+    }
+    const cleanId = themeId.trim();
+    if (!VALID_THEME_IDS.includes(cleanId)) {
+      return { ok: false, code: 'VALIDATION', error: 'Invalid theme selection.' };
+    }
+    if (typeof hex !== 'string') {
+      return { ok: false, code: 'VALIDATION', error: 'Invalid color code (must be in format #RRGGBB).' };
+    }
+    const cleanHex = hex.trim();
+    if (!HEX_COLOR_PATTERN.test(cleanHex)) {
+      return { ok: false, code: 'VALIDATION', error: 'Invalid color code (must be in format #RRGGBB).' };
+    }
+    return commitTransaction([
+      { key: STORAGE_KEYS.theme, value: cleanId },
+      { key: STORAGE_KEYS.accentColor, value: cleanHex }
+    ]);
+  }
+
   function getRecoveryState() {
     return recoveryState ? deepClone(recoveryState) : null;
   }
@@ -2251,13 +2350,13 @@ const Store = (function () {
     getMerchants, rememberMerchant, merchantExists, addMerchant, renameMerchant, deleteMerchant,
     getCategoryRules, setCategoryRule, deleteCategoryRule, clearCategoryRules,
     getFavorites, addFavorite, updateFavorite, deleteFavorite, moveFavorite, getSuggestedFavorites,
-    advanceRecurringDate, getRecurringPresets, getDueRecurringPresets, addRecurringPreset, updateRecurringPreset, setRecurringPaused, deleteRecurringPreset, skipRecurringPeriod, recordRecurringExpense,
-    getExpenses, addExpense, updateExpense, deleteExpense, getExpensesForDate, getExpensesForMonth, getExpensesInRange, getExpensesInRangeFiltered, searchExpenses,
+    advanceRecurringDate, getRecurringPresets, getDueRecurringPresets, countOverduePeriods, addRecurringPreset, updateRecurringPreset, setRecurringPaused, deleteRecurringPreset, skipRecurringPeriod, skipAllOverdueRecurringPeriods, recordRecurringExpense,
+    getExpenses, getExpenseSnapshot, addExpense, updateExpense, deleteExpense, getExpensesForDate, getExpensesForMonth, getExpensesInRange, getExpensesInRangeFiltered, searchExpenses,
     summarizeByCategory, summarizeByCategoryAndMerchant, grandTotal, getPreviousMonthISO, getSpendingInsights, getCalendarMonthSummary, summaryToCSV, expensesToCSV,
-    exportBackup, importBackup, getShowMerchants, setShowMerchants, getAccentColor, setAccentColor, getTheme, setTheme,
+    exportBackup, exportBackupSafe, importBackup, getShowMerchants, setShowMerchants, getAccentColor, setAccentColor, getTheme, setTheme, commitTheme,
     getPreferences, setPreferences, getMutationVersion,
     getRecoveryState, exportRecoveryData, restoreRecoverySnapshot, resetRecoveryData,
     beginReadBatch, endReadBatch,
-    RESERVED_CATEGORY, NO_MERCHANT_LABEL, MAX_BACKUP_BYTES, DEFAULT_ACCENT_COLOR, DEFAULT_THEME, VALID_THEME_IDS
+    RESERVED_CATEGORY, NO_MERCHANT_LABEL, MAX_BACKUP_BYTES, MAX_BACKUP_MB, DEFAULT_ACCENT_COLOR, DEFAULT_THEME, VALID_THEME_IDS
   };
 })();

@@ -4,10 +4,23 @@
 
 (function () {
 
+if (typeof window !== 'undefined' && window.top && window.self && window.top !== window.self) {
+  try {
+    window.top.location = window.self.location;
+    return;
+  } catch (error) {
+    const mountEl = document.getElementById('app');
+    if (mountEl) {
+      mountEl.textContent = 'For your security, please open Expense Tracker directly in its own browser tab.';
+    }
+    return;
+  }
+}
+
 Store.init();
 
 // APP_VERSION is the user-facing release label; CACHE_NAME has an independent cache revision.
-const APP_VERSION = 'v13.4';
+const APP_VERSION = 'v13.5';
 
 const appEl = document.getElementById('app');
 const titleEl = document.getElementById('pageTitle');
@@ -58,6 +71,32 @@ function showToast(message, isError, durationMs) {
   toastTimer = setTimeout(hideToast, timeout);
 }
 
+function merchantTally(merchant) {
+  const name = (merchant || '').trim();
+  const key = name.toLowerCase();
+  const tally = new Map();
+  if (key) {
+    const snapshot = typeof Store.getExpenseSnapshot === 'function' ? Store.getExpenseSnapshot() : Store.getExpenses();
+    snapshot.forEach(e => {
+      if ((e.merchant || '').trim().toLowerCase() === key) {
+        tally.set(e.category, (tally.get(e.category) || 0) + 1);
+      }
+    });
+  }
+  return { name, tally };
+}
+
+function rememberMerchantCategory(merchant, category) {
+  const { name, tally } = merchantTally(merchant);
+  if (!name) return { ok: true, skipped: true };
+  const ranked = Array.from(tally.entries()).sort((a, b) => b[1] - a[1]);
+  const [top, topCount] = ranked[0] || [category, 0];
+  if (top === category || topCount <= 1) {
+    return Store.setCategoryRule(name, category);
+  }
+  return { ok: true, skipped: true };
+}
+
 function executePendingUndo() {
   if (!pendingUndo) return;
   const undo = pendingUndo;
@@ -71,14 +110,41 @@ function executePendingUndo() {
     showToast(res.error, true);
     return;
   }
-  showToast(res.deleted ? 'Expense undone.' : 'Expense already removed.');
+  const warnings = [];
+  if (undo.hasPrevLastCategory) {
+    const prefRes = Store.setPreferences({ lastCategory: undo.prevLastCategory || '' });
+    if (!prefRes.ok) warnings.push('could not restore last category');
+  }
+  if (undo.merchant) {
+    if (undo.prevRule && undo.prevRule.merchant && undo.prevRule.category) {
+      const ruleRes = Store.setCategoryRule(undo.prevRule.merchant, undo.prevRule.category);
+      if (!ruleRes.ok) warnings.push('could not restore merchant rule');
+    } else if (undo.ruleChanged) {
+      const delRuleRes = Store.deleteCategoryRule(undo.merchant);
+      if (!delRuleRes.ok) warnings.push('could not remove learned merchant rule');
+    }
+  }
+  if (warnings.length) {
+    showToast(`Expense undone (${warnings.join(', ')}).`, true);
+  } else {
+    showToast(res.deleted ? 'Expense undone.' : 'Expense already removed.');
+  }
   if (!hasTransientUi()) render();
 }
 
-function showUndoToast(message, expenseId, expectedVersion, isWarning) {
+function showUndoToast(message, expenseId, expectedVersion, isWarning, undoMeta) {
   if (!toastEl) return;
   clearTimeout(toastTimer);
-  pendingUndo = { id: expenseId, expectedVersion };
+  const meta = undoMeta || {};
+  pendingUndo = {
+    id: expenseId,
+    expectedVersion,
+    hasPrevLastCategory: Object.prototype.hasOwnProperty.call(meta, 'prevLastCategory'),
+    prevLastCategory: meta.prevLastCategory || '',
+    merchant: meta.merchant || '',
+    prevRule: meta.prevRule || null,
+    ruleChanged: !!meta.ruleChanged
+  };
   toastEl.innerHTML = '';
   const msgSpan = document.createElement('span');
   msgSpan.className = 'toast__message';
@@ -113,16 +179,24 @@ function hexToRgb(hex) {
 
 const THEME_PRESETS = [
   { id: 'classic-light', name: 'Classic Paper', mode: 'light', accent: '#0866CB' },
-  { id: 'crisp-sky', name: 'Crisp Sky', mode: 'light', accent: '#0284C7' },
+  { id: 'crisp-sky', name: 'Crisp Sky', mode: 'light', accent: '#0369A1' },
   { id: 'matcha-mint', name: 'Matcha Mint', mode: 'light', accent: '#15803D' },
-  { id: 'warm-sand', name: 'Warm Sand', mode: 'light', accent: '#C2591A' },
+  { id: 'warm-sand', name: 'Warm Sand', mode: 'light', accent: '#B45309' },
   { id: 'rose-quartz', name: 'Rose Quartz', mode: 'light', accent: '#BE185D' },
-  { id: 'midnight-slate', name: 'Midnight Slate', mode: 'dark', accent: '#3B9EFF' },
-  { id: 'amoled-black', name: 'Pure Obsidian', mode: 'dark', accent: '#0A84FF' },
-  { id: 'forest-night', name: 'Forest Night', mode: 'dark', accent: '#34D399' },
-  { id: 'nordic-dusk', name: 'Nordic Dusk', mode: 'dark', accent: '#818CF8' },
-  { id: 'espresso-dark', name: 'Warm Espresso', mode: 'dark', accent: '#F59E0B' }
+  { id: 'midnight-slate', name: 'Midnight Slate', mode: 'dark', accent: '#3B9EFF', surface: '#1E293B' },
+  { id: 'amoled-black', name: 'Pure Obsidian', mode: 'dark', accent: '#0A84FF', surface: '#161618' },
+  { id: 'forest-night', name: 'Forest Night', mode: 'dark', accent: '#34D399', surface: '#18261E' },
+  { id: 'nordic-dusk', name: 'Nordic Dusk', mode: 'dark', accent: '#818CF8', surface: '#222636' },
+  { id: 'espresso-dark', name: 'Warm Espresso', mode: 'dark', accent: '#F59E0B', surface: '#261E1B' }
 ];
+
+function relativeLuminance(rgb) {
+  const channel = (c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b);
+}
 
 function getThemePreset(themeId) {
   return THEME_PRESETS.find(t => t.id === themeId) || THEME_PRESETS[0];
@@ -139,7 +213,8 @@ function applyAccentColor(hex, themeIdOverride) {
   const activeThemeId = themeIdOverride
     || (document.documentElement && typeof document.documentElement.getAttribute === 'function' ? document.documentElement.getAttribute('data-theme') : '')
     || Store.getTheme();
-  const isDark = getThemePreset(activeThemeId).mode === 'dark';
+  const preset = getThemePreset(activeThemeId);
+  const isDark = preset.mode === 'dark';
   const darkRgb = isDark
     ? {
         r: Math.min(255, Math.round(rgb.r + (255 - rgb.r) * 0.25)),
@@ -153,13 +228,19 @@ function applyAccentColor(hex, themeIdOverride) {
       };
   const darkHex = '#' + [darkRgb.r, darkRgb.g, darkRgb.b].map(x => x.toString(16).padStart(2, '0')).join('');
   const softRgb = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${isDark ? 0.22 : 0.12})`;
+  const onAccent = relativeLuminance(rgb) <= 0.2043 ? '#FFFFFF' : '#1C1C1E';
+  const onAccentDark = relativeLuminance(darkRgb) <= 0.2043 ? '#FFFFFF' : '#1C1C1E';
 
   document.documentElement.style.setProperty('--accent', color);
   document.documentElement.style.setProperty('--accent-dark', darkHex);
   document.documentElement.style.setProperty('--accent-soft', softRgb);
+  document.documentElement.style.setProperty('--accent-contrast', onAccent);
+  document.documentElement.style.setProperty('--accent-dark-contrast', onAccentDark);
 
   const themeMeta = document.querySelector('meta[name="theme-color"]');
-  if (themeMeta) themeMeta.setAttribute('content', color);
+  if (themeMeta) {
+    themeMeta.setAttribute('content', (isDark && preset.surface) ? preset.surface : color);
+  }
 }
 
 function applyTheme(themeId, accentHex) {
@@ -427,23 +508,86 @@ function isAddExpenseSubmittable() {
   return true;
 }
 
-function closeAllAddSheets() {
+let activeSheetId = null;
+let activeSheetOpener = null;
+let savedSheetInertState = null;
+
+function getSheetFocusableElements(sheetEl) {
+  if (!sheetEl || typeof sheetEl.querySelectorAll !== 'function') return [];
+  return Array.from(sheetEl.querySelectorAll('button, input, select, textarea, [tabindex]')).filter(el => {
+    if (!el || el.disabled || el.hidden) return false;
+    const tabIdx = typeof el.getAttribute === 'function' ? el.getAttribute('tabindex') : null;
+    if (tabIdx === '-1') return false;
+    return true;
+  });
+}
+
+function setSheetBackgroundInert(sheetEl, isInert) {
+  if (isInert) {
+    if (savedSheetInertState) return;
+    const targets = [];
+    if (headerEl) targets.push(headerEl);
+    const formEl = document.getElementById('expenseForm');
+    if (formEl && formEl.children) {
+      Array.from(formEl.children).forEach(child => {
+        if (child && child !== sheetEl) targets.push(child);
+      });
+    }
+    savedSheetInertState = targets.map(el => ({
+      el,
+      inert: el.inert,
+      ariaHidden: typeof el.getAttribute === 'function' ? el.getAttribute('aria-hidden') : null
+    }));
+    targets.forEach(el => {
+      try { el.inert = true; } catch (error) { /* ignore */ }
+      if (typeof el.setAttribute === 'function') el.setAttribute('aria-hidden', 'true');
+    });
+  } else {
+    if (!savedSheetInertState) return;
+    const prev = savedSheetInertState;
+    savedSheetInertState = null;
+    prev.forEach(({ el, inert, ariaHidden }) => {
+      try { el.inert = inert; } catch (error) { /* ignore */ }
+      if (ariaHidden === null) {
+        if (typeof el.removeAttribute === 'function') el.removeAttribute('aria-hidden');
+      } else {
+        if (typeof el.setAttribute === 'function') el.setAttribute('aria-hidden', ariaHidden);
+      }
+    });
+  }
+}
+
+function closeAllAddSheets(restoreFocus = true) {
+  const opener = activeSheetOpener;
+  const hadOpenSheet = Boolean(activeSheetId);
   ADD_EXPENSE_SHEET_IDS.forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.hidden = true;
   });
+  setSheetBackgroundInert(null, false);
+  activeSheetId = null;
+  activeSheetOpener = null;
+  if (restoreFocus && hadOpenSheet && opener && opener.isConnected && !opener.disabled && typeof opener.focus === 'function') {
+    try { opener.focus(); } catch (error) { /* ignore */ }
+  }
 }
 
 function openAddSheet(sheetId, focusElId) {
-  closeAllAddSheets();
+  const opener = activeSheetId ? activeSheetOpener : document.activeElement;
+  closeAllAddSheets(false);
   const sheet = document.getElementById(sheetId);
   if (!sheet) return;
+  activeSheetId = sheetId;
+  activeSheetOpener = opener || null;
   sheet.hidden = false;
-  if (focusElId) {
-    const focusEl = document.getElementById(focusElId);
-    if (focusEl && typeof focusEl.focus === 'function') {
-      try { focusEl.focus(); } catch (error) { /* ignore */ }
-    }
+  setSheetBackgroundInert(sheet, true);
+  let target = focusElId ? document.getElementById(focusElId) : null;
+  if (!target) {
+    const focusables = getSheetFocusableElements(sheet);
+    target = focusables.length ? focusables[0] : null;
+  }
+  if (target && typeof target.focus === 'function') {
+    try { target.focus(); } catch (error) { /* ignore */ }
   }
 }
 
@@ -479,7 +623,7 @@ function refreshCategorySuggestion() {
     merchant,
     note,
     categories: Store.getSelectableCategories(),
-    expenses: Store.getExpenses(),
+    expenses: Store.getExpenseSnapshot(),
     rules: Store.getCategoryRules(),
     favorites: Store.getFavorites()
   });
@@ -507,7 +651,7 @@ function applyQuickEntryParse() {
   const parsed = ExpenseParser.parse(nlInput.value, {
     categories: Store.getSelectableCategories(),
     merchants: Store.getMerchants(),
-    expenses: Store.getExpenses(),
+    expenses: Store.getExpenseSnapshot(),
     rules: Store.getCategoryRules(),
     favorites: Store.getFavorites()
   });
@@ -938,9 +1082,15 @@ function showPrompt(title, placeholder) {
     input.focus();
 
     const handleKeyDown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         cleanup(null);
       } else if (e.key === 'Enter') {
+        if (document.activeElement === noBtn) {
+          e.preventDefault();
+          cleanup(null);
+          return;
+        }
         e.preventDefault();
         submit();
       } else if (e.key === 'Tab') {
@@ -1675,20 +1825,72 @@ const Screens = {
           }
         });
 
-        const onEscapeKey = (e) => {
-          if (!e || e.key !== 'Escape') return;
-          const anyOpen = ADD_EXPENSE_SHEET_IDS.some((id) => {
-            const el = document.getElementById(id);
-            return el && !el.hidden;
-          });
-          if (anyOpen) {
+        const onSheetKeyDown = (e) => {
+          if (!e) return;
+          const openSheet = activeSheetId ? document.getElementById(activeSheetId) : null;
+          if (!openSheet || openSheet.hidden) return;
+          if (e.key === 'Escape') {
             if (typeof e.preventDefault === 'function') e.preventDefault();
-            closeAllAddSheets();
+            closeAllAddSheets(true);
+            return;
+          }
+          if (e.key === 'Tab') {
+            const focusables = getSheetFocusableElements(openSheet);
+            if (!focusables.length) return;
+            const idx = focusables.indexOf(document.activeElement);
+            if (e.shiftKey) {
+              if (idx <= 0) {
+                if (typeof e.preventDefault === 'function') e.preventDefault();
+                focusables[focusables.length - 1].focus();
+              }
+            } else if (idx === -1 || idx >= focusables.length - 1) {
+              if (typeof e.preventDefault === 'function') e.preventDefault();
+              focusables[0].focus();
+            }
           }
         };
         if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-          document.addEventListener('keydown', onEscapeKey);
+          document.addEventListener('keydown', onSheetKeyDown);
         }
+
+        let trackedToday = today;
+        const refreshStaleDate = () => {
+          if (document.hidden) return;
+          const now = Store.todayISO();
+          if (now === trackedToday) return;
+          const prevToday = trackedToday;
+          trackedToday = now;
+          const yest = yesterdayISO();
+          if (dateInput) {
+            dateInput.max = now;
+            if (!recurringPreset && dateInput.value === prevToday) {
+              dateInput.value = now;
+            }
+          }
+          const todayBtn = document.getElementById('dateTodayBtn');
+          const yesterdayBtn = document.getElementById('dateYesterdayBtn');
+          if (todayBtn) todayBtn.dataset.date = now;
+          if (yesterdayBtn) yesterdayBtn.dataset.date = yest;
+          syncAddExpenseControls();
+        };
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', refreshStaleDate);
+        }
+
+        let suggestionTimer = null;
+        const clearSuggestionTimer = () => {
+          if (suggestionTimer !== null) {
+            clearTimeout(suggestionTimer);
+            suggestionTimer = null;
+          }
+        };
+        const scheduleSuggestionRefresh = () => {
+          clearSuggestionTimer();
+          suggestionTimer = setTimeout(() => {
+            suggestionTimer = null;
+            refreshCategorySuggestion();
+          }, 200);
+        };
 
         const vv = typeof window !== 'undefined' ? window.visualViewport : null;
         const updateKbOffset = () => {
@@ -1704,9 +1906,12 @@ const Screens = {
 
         activeAddExpenseCleanup = () => {
           clearLongPress();
+          clearSuggestionTimer();
           clearNumpadPulseTimers();
+          closeAllAddSheets(false);
           if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-            document.removeEventListener('keydown', onEscapeKey);
+            document.removeEventListener('keydown', onSheetKeyDown);
+            document.removeEventListener('visibilitychange', refreshStaleDate);
           }
           if (vv && typeof vv.removeEventListener === 'function') {
             vv.removeEventListener('resize', updateKbOffset);
@@ -1741,6 +1946,7 @@ const Screens = {
         }
         if (merchSelect) {
           merchSelect.addEventListener('change', () => {
+            clearSuggestionTimer();
             syncAddExpenseControls();
             refreshCategorySuggestion();
           });
@@ -1748,7 +1954,7 @@ const Screens = {
         if (noteInput) {
           noteInput.addEventListener('input', () => {
             syncAddExpenseControls();
-            refreshCategorySuggestion();
+            scheduleSuggestionRefresh();
           });
         }
         const nlInput = document.getElementById('nlQuickInput');
@@ -1758,10 +1964,9 @@ const Screens = {
             if (nlClearBtn) nlClearBtn.hidden = !nlInput.value;
           });
           nlInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              applyQuickEntryParse();
-            }
+            if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            applyQuickEntryParse();
           });
         }
         const slipFileInput = document.getElementById('slipFileInput');
@@ -1901,7 +2106,7 @@ const Screens = {
           const date = document.getElementById('expDate').value;
           const rawAmount = document.getElementById('expAmount').value;
           let amount = rawAmount;
-          if (AmountCalc.hasOperator(rawAmount)) {
+          if (String(rawAmount ?? '').trim()) {
             const calc = AmountCalc.evaluate(rawAmount);
             if (!calc.ok) { guard.unlock(); showFormError(calc.error); return; }
             amount = calc.formatted;
@@ -1909,6 +2114,11 @@ const Screens = {
           const category = document.getElementById('expCategory').value;
           const merchant = document.getElementById('expMerchant').value;
           const note = document.getElementById('expNote').value;
+          const trimmedMerchant = (merchant || '').trim();
+          const prevLastCategory = Store.getPreferences().lastCategory;
+          const prevRule = trimmedMerchant
+            ? Store.getCategoryRules().find(r => r.merchant.trim().toLowerCase() === trimmedMerchant.toLowerCase()) || null
+            : null;
           const res = recurringPreset
             ? Store.recordRecurringExpense(recurringPreset.id, {
                 date,
@@ -1920,13 +2130,26 @@ const Screens = {
               })
             : Store.addExpense({ date, amount, category, merchant, note });
           if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
-          Store.setPreferences({ lastCategory: category });
-          if (merchant && merchant.trim()) {
-            Store.setCategoryRule(merchant.trim(), category);
+          const warnings = [];
+          if (res.warning) warnings.push(res.warning);
+          const prefRes = Store.setPreferences({ lastCategory: category });
+          if (!prefRes.ok) warnings.push('Could not save last used category.');
+          let ruleChanged = false;
+          if (trimmedMerchant) {
+            const ruleRes = rememberMerchantCategory(trimmedMerchant, category);
+            if (!ruleRes.ok) warnings.push(ruleRes.error || 'Could not update category rule.');
+            else if (!ruleRes.skipped) ruleChanged = true;
           }
+          const warningMessage = warnings.length ? warnings.join(' ') : '';
           const expectedVersion = Store.getMutationVersion();
+          const undoMeta = {
+            prevLastCategory,
+            merchant: trimmedMerchant,
+            prevRule,
+            ruleChanged
+          };
           if (recurringPreset) {
-            showToast(res.warning || 'Recurring expense recorded.', !!res.warning);
+            showToast(warningMessage || 'Recurring expense recorded.', !!warningMessage);
             goBack();
             return;
           }
@@ -1942,7 +2165,7 @@ const Screens = {
               nlFeedback.classList.remove('nl-feedback--warn');
               nlFeedback.hidden = true;
             }
-            closeAllAddSheets();
+            closeAllAddSheets(false);
             clearSlipPreviewUI();
             addExpenseSuggestionState = {
               manualChosen: false,
@@ -1957,10 +2180,10 @@ const Screens = {
             guard.unlock();
             syncAddExpenseControls();
             refreshCategorySuggestion();
-            showUndoToast(res.warning || 'Expense saved. Ready for next.', res.record.id, expectedVersion, !!res.warning);
+            showUndoToast(warningMessage || 'Expense saved. Ready for next.', res.record.id, expectedVersion, !!warningMessage, undoMeta);
             return;
           }
-          showUndoToast(res.warning || 'Expense saved.', res.record.id, expectedVersion, !!res.warning);
+          showUndoToast(warningMessage || 'Expense saved.', res.record.id, expectedVersion, !!warningMessage, undoMeta);
           goHome();
         };
 
@@ -2142,12 +2365,14 @@ const Screens = {
         ? escapeHtml(r.category)
         : '<span class="fav-manage-row__warn">Category removed &mdash; tap to update</span>';
       const merchMeta = r.merchant ? ` &middot; ${escapeHtml(r.merchant)}` : '';
+      const overdueCount = mode === 'due' ? Store.countOverduePeriods(r, today) : 0;
       const dueBadge = mode === 'due'
-        ? `<span class="rec-card__badge rec-card__badge--due">Due ${escapeHtml(formatDateDisplay(r.nextDueDate))} &middot; ${freqLabel(r.frequency)}</span>`
+        ? `<span class="rec-card__badge rec-card__badge--due">Due ${escapeHtml(formatDateDisplay(r.nextDueDate))} &middot; ${freqLabel(r.frequency)}${overdueCount > 1 ? ` &middot; ${overdueCount} overdue` : ''}</span>`
         : `<span class="rec-card__badge">${mode === 'paused' ? 'Paused &middot; ' : ''}Next: ${escapeHtml(formatDateDisplay(r.nextDueDate))} &middot; ${freqLabel(r.frequency)}</span>`;
       const actionsHtml = mode === 'due'
         ? `<button type="button" class="btn btn--primary" data-action="recordRecurring" data-id="${escapeHtml(r.id)}">Record</button>
-           <button type="button" class="btn btn--ghost" data-action="skipRecurring" data-id="${escapeHtml(r.id)}">Skip</button>`
+           <button type="button" class="btn btn--ghost" data-action="skipRecurring" data-id="${escapeHtml(r.id)}">Skip</button>
+           ${overdueCount > 1 ? `<button type="button" class="btn btn--ghost" data-action="skipAllRecurring" data-id="${escapeHtml(r.id)}">Skip All</button>` : ''}`
         : (mode === 'paused'
           ? `<button type="button" class="btn btn--outline" data-action="toggleRecurringPause" data-id="${escapeHtml(r.id)}" data-paused="false">Resume</button>`
           : `<button type="button" class="btn btn--ghost" data-action="toggleRecurringPause" data-id="${escapeHtml(r.id)}" data-paused="true">Pause</button>`);
@@ -2736,7 +2961,8 @@ const Screens = {
 
           const results = Store.searchExpenses(sm, em, q, allExpensesSnapshot);
           if (results.length === 0) {
-            resultsContainer.innerHTML = `<div class="empty-state">No matching expenses found.</div>`;
+            const rangeText = (sm && em) ? ` in ${escapeHtml(monthLabel(sm))} &ndash; ${escapeHtml(monthLabel(em))}` : '';
+            resultsContainer.innerHTML = `<div class="empty-state">No matching expenses found${rangeText}.</div>`;
             setStatus('No matching expenses found.');
             return;
           }
@@ -2788,8 +3014,8 @@ const Screens = {
     }
     const selectableCategories = Store.getSelectableCategories();
     const isOrphan = record.category === Store.RESERVED_CATEGORY || !selectableCategories.includes(record.category);
-    const tomorrow = Store.tomorrowISO();
-    const maxDate = record.date > tomorrow ? record.date : tomorrow;
+    const today = Store.todayISO();
+    const maxDate = record.date > today ? record.date : today;
     return {
       title: 'Edit Expense',
       back: true,
@@ -2853,7 +3079,7 @@ const Screens = {
           const date = document.getElementById('editDate').value;
           const rawAmount = document.getElementById('editAmount').value;
           let amount = rawAmount;
-          if (AmountCalc.hasOperator(rawAmount)) {
+          if (String(rawAmount ?? '').trim()) {
             const calc = AmountCalc.evaluate(rawAmount);
             if (!calc.ok) { guard.unlock(); showFormError(calc.error); return; }
             amount = calc.formatted;
@@ -2863,10 +3089,14 @@ const Screens = {
           const note = document.getElementById('editNote').value;
           const res = Store.updateExpense(record.id, { date, amount, category, merchant, note });
           if (!res.ok) { guard.unlock(); showFormError(res.error); return; }
+          const warnings = [];
+          if (res.warning) warnings.push(res.warning);
           if (merchant && merchant.trim()) {
-            Store.setCategoryRule(merchant.trim(), category);
+            const ruleRes = rememberMerchantCategory(merchant.trim(), category);
+            if (!ruleRes.ok) warnings.push(ruleRes.error || 'Could not update category rule.');
           }
-          showToast(res.warning || 'Expense updated.', !!res.warning);
+          const warningMessage = warnings.length ? warnings.join(' ') : '';
+          showToast(warningMessage || 'Expense updated.', !!warningMessage);
           goBack();
         });
         document.getElementById('cancelExpBtn').addEventListener('click', () => {
@@ -2929,13 +3159,21 @@ const Screens = {
     const periodEnd = lastDayOfMonthISO(month);
     const maxCatTotal = insights.categories.length ? insights.categories[0].total : 1;
 
+    const isMtd = insights.comparisonBasis === 'month-to-date' && insights.elapsedDay !== null;
+    const prevBasisSuffix = isMtd
+      ? ` (1&ndash;${escapeHtml(insights.elapsedDay)}, ${escapeHtml(formatTHB(insights.prevTotal))})`
+      : ` (${escapeHtml(formatTHB(insights.prevTotal))})`;
+    const prevBasisLabel = isMtd
+      ? `${escapeHtml(monthLabel(prevMonth))} (days 1&ndash;${escapeHtml(insights.elapsedDay)})`
+      : escapeHtml(monthLabel(prevMonth));
+
     const deltaHtml = insights.prevTotal > 0
       ? `<div class="insight-delta">
           ${escapeHtml(formatSignedTHB(insights.deltaAmount))}
           (${insights.deltaPercent > 0 ? '+' : ''}${escapeHtml(insights.deltaPercent)}%)
-          vs ${escapeHtml(monthLabel(prevMonth))} (${escapeHtml(formatTHB(insights.prevTotal))})
+          vs ${escapeHtml(monthLabel(prevMonth))}${prevBasisSuffix}
         </div>`
-      : `<div class="insight-delta">No expenses in ${escapeHtml(monthLabel(prevMonth))}.</div>`;
+      : `<div class="insight-delta">No expenses in ${prevBasisLabel}.</div>`;
 
     return {
       title: 'Spending Insights',
@@ -2946,7 +3184,7 @@ const Screens = {
           <input type="month" id="insightsMonthPicker" class="month-nav-picker" value="${escapeHtml(month)}" aria-label="Select insights month">
           <button type="button" class="btn btn--ghost month-nav-btn" data-action="shiftInsightsMonth" data-month="${escapeHtml(nextMonth)}" aria-label="Next month">&#8594;</button>
         </div>
-        <div class="period-label">${escapeHtml(monthLabel(month))} vs ${escapeHtml(monthLabel(prevMonth))} &middot; THB</div>
+        <div class="period-label">${escapeHtml(monthLabel(month))} vs ${prevBasisLabel} &middot; THB</div>
         <button type="button" class="insight-summary-card" data-action="nav" data-view="expensesList" data-month="${escapeHtml(month)}">
           <div class="insight-summary-card__top">
             <span class="insight-summary-card__label">Total Spent (THB)</span>
@@ -2959,7 +3197,7 @@ const Screens = {
           ${insights.notableChanges.length ? `
           <section class="backup-section">
             <h2 class="section-title">Notable Changes</h2>
-            <p class="section-hint">Categories changing by at least &#3647;500 and 20% compared to ${escapeHtml(monthLabel(prevMonth))}.</p>
+            <p class="section-hint">Categories changing by at least &#3647;500 and 20% compared to ${prevBasisLabel}.</p>
             <ul class="insight-cat-list">
               ${insights.notableChanges.map(c => `
                 <li>
@@ -3351,13 +3589,7 @@ const Screens = {
             showFormError('Enter a color in #RRGGBB format.');
             return;
           }
-          const themeRes = Store.setTheme(selectedThemeId);
-          if (!themeRes.ok) {
-            guard.unlock();
-            showFormError(themeRes.error);
-            return;
-          }
-          const res = Store.setAccentColor(val);
+          const res = Store.commitTheme(selectedThemeId, val);
           if (!res.ok) {
             guard.unlock();
             showFormError(res.error);
@@ -3433,8 +3665,9 @@ const Screens = {
           const file = e.target.files[0];
           if (!file) return;
           if (file.size > Store.MAX_BACKUP_BYTES) {
+            const maxMb = Store.MAX_BACKUP_MB || Math.round(Store.MAX_BACKUP_BYTES / (1024 * 1024));
             e.target.value = '';
-            showToast('Backup file is too large to restore (maximum 5 MB).', true);
+            showToast(`Backup file is too large to restore (maximum ${maxMb} MB).`, true);
             return;
           }
           restoreInFlight = true;
@@ -3550,7 +3783,10 @@ async function handleAction(actionEl) {
       console.warn('Unknown navigation view target:', targetView);
       return;
     }
-    navigate(targetView, { ...actionEl.dataset });
+    const params = { ...actionEl.dataset };
+    delete params.action;
+    delete params.view;
+    navigate(targetView, params);
     return;
   }
   if (action === 'goBack') { goBack(); return; }
@@ -3586,11 +3822,19 @@ async function handleAction(actionEl) {
       if (controller) {
         probeTimer = setTimeout(() => controller.abort(), 4000);
       }
-      const probe = await fetch('./manifest.json', {
+      const probe = await fetch(`./manifest.json?probe=${Date.now()}`, {
         cache: 'no-store',
         ...(controller ? { signal: controller.signal } : {})
       });
-      probeOk = !!(probe && probe.ok);
+      if (probe && probe.ok) {
+        const contentType = probe.headers && typeof probe.headers.get === 'function'
+          ? (probe.headers.get('content-type') || '')
+          : '';
+        if (!contentType || /json/i.test(contentType)) {
+          const manifestData = typeof probe.json === 'function' ? await probe.json() : null;
+          probeOk = Boolean(manifestData && manifestData.name === 'Expense Tracker' && manifestData.start_url);
+        }
+      }
     } catch (err) {
       console.warn('Force update connectivity check failed:', err);
       probeOk = false;
@@ -3702,8 +3946,13 @@ async function handleAction(actionEl) {
   }
 
   if (action === 'exportBackup') {
-    const json = Store.exportBackup();
-    downloadTextFile(`expense_tracker_backup_${Store.todayISO()}.json`, 'application/json', json);
+    const res = Store.exportBackupSafe();
+    if (!res.ok) {
+      showToast(res.error || 'Storage needs recovery. Export raw recovery data instead.', true);
+      render();
+      return;
+    }
+    downloadTextFile(`expense_tracker_backup_${Store.todayISO()}.json`, 'application/json', res.content);
     showToast('Backup downloaded.');
     return;
   }
@@ -4040,6 +4289,26 @@ async function handleAction(actionEl) {
     return;
   }
 
+  if (action === 'skipAllRecurring') {
+    if (asyncActionInFlight) return;
+    const rec = Store.getRecurringPresets().find(r => r.id === actionEl.dataset.id);
+    if (!rec) { showToast('Recurring preset not found.', true); return; }
+    const count = Store.countOverduePeriods(rec);
+    if (count <= 0) { render(); return; }
+    asyncActionInFlight = true;
+    const confirmed = await showConfirm(
+      `Skip all ${count} overdue period${count === 1 ? '' : 's'} for "${rec.name}" and move to the next upcoming due date?`,
+      { yesLabel: 'Skip all' }
+    );
+    if (!confirmed) { asyncActionInFlight = false; return; }
+    const res = Store.skipAllOverdueRecurringPeriods(rec.id);
+    asyncActionInFlight = false;
+    if (!res.ok) { showToast(res.error, true); return; }
+    showToast(`Skipped ${res.skippedCount} period${res.skippedCount === 1 ? '' : 's'} to ${formatDateDisplay(res.record.nextDueDate)}.`);
+    render();
+    return;
+  }
+
   if (action === 'toggleRecurringPause') {
     const paused = actionEl.dataset.paused === 'true';
     const res = Store.setRecurringPaused(actionEl.dataset.id, paused);
@@ -4136,7 +4405,10 @@ function hasTransientUi() {
   return !!(active && appEl.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
 }
 
+let lastRenderedDate = Store.todayISO();
+
 function renderUnbatched() {
+  lastRenderedDate = Store.todayISO();
   cancelPendingSearchHistory();
   if (activeAddExpenseCleanup) {
     activeAddExpenseCleanup();
@@ -4239,7 +4511,16 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || hasTransientUi()) return;
     const view = topScreen().view;
-    if (view === 'home' || view === 'recurringManage') render();
+    if (view === 'home' || view === 'recurringManage') {
+      render();
+      return;
+    }
+    if (
+      Store.todayISO() !== lastRenderedDate &&
+      (view === 'expensesList' || view === 'calendarView' || view === 'spendingInsights')
+    ) {
+      render();
+    }
   });
 }
 

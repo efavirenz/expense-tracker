@@ -1288,8 +1288,9 @@ console.log('--- Running Store Tests ---');
   assert(Store.getPreviousMonthISO('2026-01') === '2025-12', 'Step 10: getPreviousMonthISO crosses year boundary');
   assert(Store.getPreviousMonthISO('2026-12') === '2026-11', 'Step 10: getPreviousMonthISO steps back within year');
 
-  const ins = Store.getSpendingInsights('2026-12');
+  const ins = Store.getSpendingInsights('2026-12', { asOfDateISO: '2026-12-31' });
   assert(ins.currency === 'THB' && ins.month === '2026-12' && ins.prevMonth === '2026-11', 'Step 10: insights metadata is explicit');
+  assert(ins.comparisonBasis === 'month-to-date' && ins.elapsedDay === 30, 'A-05: Dec 31 clamps previous Nov elapsed day to 30');
   assert(ins.currentTotal === 5000 && ins.prevTotal === 3100 && ins.deltaAmount === 1900, 'Step 10: insights reconciles current, previous, and delta totals');
   assert(ins.count === 6 && ins.prevCount === 3, 'Step 10: insights excludes Jan 1 boundary expense');
   assert(ins.categories.some(c => c.category === 'constructor' && c.total === 50), 'Step 10: insights handles prototype-named category safely');
@@ -1330,6 +1331,118 @@ console.log('--- Running Store Tests ---');
 
   const badBackup = { ...exported, theme: 'neon-unknown' };
   assert(target.Store.importBackup(JSON.stringify(badBackup)).code === 'INVALID_BACKUP', 'Theme: invalid backup theme is rejected');
+}
+
+// Remediation tests: N-01, A-05, A-07, A-09, A-10, A-11, A-16, A-19
+{
+  // N-01: exportBackupSafe refuses during active recovery and mid-session corruption
+  const env = createEnvironment();
+  env.Store.init();
+  env.Store.addExpense({ date: env.Store.todayISO(), amount: 50, category: 'Groceries🛒', merchant: 'Test', note: '' });
+  env.localStorage.setItem('expenseApp_expenses_v1', '{broken');
+  env.window._trigger('storage', { key: 'expenseApp_expenses_v1' });
+  const safeRes = env.Store.exportBackupSafe();
+  assert(!safeRes.ok && safeRes.code === 'INVALID_JSON', 'N-01: exportBackupSafe refuses after mid-session corruption');
+  assert(env.Store.exportBackup() === null, 'N-01: exportBackup returns null instead of empty backup during recovery');
+
+  // A-05: month-to-date comparison & day-31 clamping
+  const insEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: JSON.stringify([
+      { id: 'n1', date: '2026-11-02', amount: 100, category: 'Food', merchant: '', note: '' },
+      { id: 'n2', date: '2026-11-20', amount: 900, category: 'Food', merchant: '', note: '' },
+      { id: 'd1', date: '2026-12-03', amount: 150, category: 'Food', merchant: '', note: '' },
+      { id: 'f1', date: '2026-02-28', amount: 200, category: 'Food', merchant: '', note: '' },
+      { id: 'm1', date: '2026-03-31', amount: 300, category: 'Food', merchant: '', note: '' }
+    ])
+  });
+  insEnv.Store.init();
+  const mtd = insEnv.Store.getSpendingInsights('2026-12', { asOfDateISO: '2026-12-03' });
+  assert(mtd.comparisonBasis === 'month-to-date' && mtd.elapsedDay === 3 && mtd.prevTotal === 100 && mtd.deltaAmount === 50, 'A-05: Dec 3 compares against Nov 1-3 only');
+  const clamped = insEnv.Store.getSpendingInsights('2026-03', { asOfDateISO: '2026-03-31' });
+  assert(clamped.comparisonBasis === 'month-to-date' && clamped.elapsedDay === 28 && clamped.prevTotal === 200, 'A-05: Mar 31 clamps Feb elapsedDay to 28');
+  const past = insEnv.Store.getSpendingInsights('2026-11', { asOfDateISO: '2026-12-03' });
+  assert(past.comparisonBasis === 'full-month' && past.elapsedDay === null, 'A-05: past month uses full-month comparison');
+
+  // A-07: frozen expense snapshot reuse, invalidation, and recovery guard
+  const snap1 = insEnv.Store.getExpenseSnapshot();
+  const snap2 = insEnv.Store.getExpenseSnapshot();
+  assert(snap1 === snap2 && Object.isFrozen(snap1) && Object.isFrozen(snap1[0]), 'A-07: getExpenseSnapshot returns reused frozen snapshot');
+  insEnv.Store.addExpense({ date: insEnv.Store.todayISO(), amount: 10, category: 'Food', merchant: '', note: '' });
+  const snap3 = insEnv.Store.getExpenseSnapshot();
+  assert(snap3 !== snap1 && snap3.length === snap1.length + 1, 'A-07: getExpenseSnapshot invalidates on mutation');
+
+  // A-09: compact backup >1 MiB and 16 MB cap
+  assert(insEnv.Store.MAX_BACKUP_BYTES === 16 * 1024 * 1024, 'A-09: MAX_BACKUP_BYTES raised to 16 MB');
+  const bigExpenses = Array.from({ length: 6500 }, (_, i) => ({
+    id: `big-${i}`,
+    date: '2026-11-15',
+    amount: 10 + (i % 50),
+    category: 'Food',
+    merchant: 'Shop',
+    note: 'note ' + 'x'.repeat(30)
+  }));
+  const bigEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: JSON.stringify(bigExpenses)
+  });
+  bigEnv.Store.init();
+  const bigJson = bigEnv.Store.exportBackup();
+  assert(typeof bigJson === 'string' && !bigJson.includes('\n  '), 'A-09: backup >1 MiB pretty-print exports as compact JSON');
+  const restoreTarget = createEnvironment();
+  restoreTarget.Store.init();
+  assert(restoreTarget.Store.importBackup(bigJson).ok, 'A-09: large compact backup round-trips cleanly through importBackup');
+
+  // A-10: cross-tab storage event clears revalidatable recovery state, preserves ROLLBACK_FAILED
+  const recEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: '{corrupt'
+  });
+  assert(recEnv.Store.init().code === 'INVALID_STORED_DATA', 'A-10: starts in INVALID_STORED_DATA recovery');
+  recEnv.localStorage.setItem('expenseApp_expenses_v1', JSON.stringify([{ id: 'r1', date: '2026-12-01', amount: 25, category: 'Food', merchant: '', note: '' }]));
+  recEnv.window._trigger('storage', { key: 'expenseApp_expenses_v1' });
+  assert(recEnv.Store.getRecoveryState() === null && recEnv.Store.getExpenses().length === 1, 'A-10: repairing flagged key in another tab clears recovery and loads data');
+
+  recEnv.localStorage.setItem('expenseApp_expenses_v1', '{bad-again');
+  recEnv.window._trigger('storage', { key: 'expenseApp_expenses_v1' });
+  recEnv.Store.getExpenses();
+  assert(recEnv.Store.getRecoveryState() !== null, 'A-10: corrupt cross-tab write re-enters recovery');
+  recEnv.localStorage.clear();
+  recEnv.window._trigger('storage', { key: null });
+  assert(recEnv.Store.getRecoveryState() === null, 'A-10: event.key === null (clear) re-validates recovery state');
+
+  // A-11: multi-term AND search across fields
+  const sEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Food']),
+    expenseApp_expenses_v1: JSON.stringify([
+      { id: 's1', date: '2026-12-01', amount: 65, category: 'Food', merchant: 'Villa Market', note: 'coffee beans' },
+      { id: 's2', date: '2026-12-02', amount: 90, category: 'Food', merchant: 'Cafe', note: 'tea' }
+    ])
+  });
+  sEnv.Store.init();
+  assert(sEnv.Store.searchExpenses('2026-12', '2026-12', 'villa coffee').length === 1, 'A-11: multi-term AND search matches across merchant and note');
+  assert(sEnv.Store.searchExpenses('2026-12', '2026-12', 'coffee 65').length === 1, 'A-11: multi-term AND search matches note and amount');
+  assert(sEnv.Store.searchExpenses('2026-12', '2026-12', 'villa tea').length === 0, 'A-11: multi-term AND search excludes partial matches');
+
+  // A-16: overdue count and skipAllOverdueRecurringPeriods
+  const rEnv = createEnvironment({
+    expenseApp_categories_v1: JSON.stringify(['Utilities']),
+    expenseApp_recurring_v1: JSON.stringify([
+      { id: 'rec1', name: 'Net', amount: 500, category: 'Utilities', merchant: 'AIS', note: '', frequency: 'monthly', anchorDay: 15, nextDueDate: '2026-10-15', paused: false, lastRecordedDueDate: '' }
+    ])
+  });
+  rEnv.Store.init();
+  assert(rEnv.Store.countOverduePeriods(rEnv.Store.getRecurringPresets()[0], '2026-12-26') === 3, 'A-16: countOverduePeriods counts 3 overdue monthly periods');
+  const skipAllRes = rEnv.Store.skipAllOverdueRecurringPeriods('rec1', '2026-12-26');
+  assert(skipAllRes.ok && skipAllRes.skippedCount === 3 && skipAllRes.record.nextDueDate === '2027-01-15', 'A-16: skipAllOverdueRecurringPeriods advances past cutoff');
+
+  // A-19: atomic commitTheme rollback on second-key write failure
+  const tEnv = createEnvironment();
+  tEnv.Store.init();
+  tEnv.localStorage._fail('setItem', 'expenseApp_accentColor_v1', 'QuotaExceededError');
+  const tRes = tEnv.Store.commitTheme('midnight-slate', '#3B9EFF');
+  assert(!tRes.ok && tRes.code === 'STORAGE_QUOTA', 'A-19: commitTheme reports quota failure on accentColor write');
+  assert(tEnv.Store.getTheme() === 'classic-light', 'A-19: commitTheme rolls back theme when accentColor write fails');
 }
 
 console.log('\n-----------------------------------');
