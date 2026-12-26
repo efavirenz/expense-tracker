@@ -1336,11 +1336,18 @@ body.is-add-expense-view {
   min-height: 76px;
 }
 .amount-hero__top {
+  flex: 0 0 36px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  min-height: 26px;
+  overflow: hidden;
+}
+.amount-hero__top .amount-preview {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .amount-hero__expr {
   flex: 1 1 auto;
@@ -1397,6 +1404,8 @@ body.is-add-expense-view {
   flex-shrink: 0;
   min-width: 36px;
   min-height: 36px;
+  height: 36px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--text-muted);
@@ -1456,6 +1465,7 @@ body.is-add-expense-view {
   flex-shrink: 0;
   min-width: 40px;
   min-height: 32px;
+  height: 32px;
   padding: 0 10px;
   border: 1px solid var(--accent);
   border-radius: 8px;

@@ -107,8 +107,8 @@ Two things were added during planning review, both agreed on beforehand:
 
 ## Release and cache versions
 
-The home-screen label is the user-facing application release (`v13.2`). The
-Service Worker cache name (`expense-tracker-v44`) is an independent cache
+The home-screen label is the user-facing application release (`v13.3`). The
+Service Worker cache name (`expense-tracker-v45`) is an independent cache
 revision, not a second spelling of the application version. Increment the cache
 revision whenever an app-shell asset or Service Worker caching behavior changes;
 update the app version when publishing a user-facing release.
@@ -129,6 +129,10 @@ update the app version when publishing a user-facing release.
 - The Home version badge stays visually 24px tall while expanding its transparent hit target to 48 × 48 CSS pixels. Tapping it checks online status, shows a confirmation dialog, and probes server reachability before clearing cached assets.
 
 ## Changelog
+
+**v13.3 — Fix Add Expense Amount Layout Shift**
+- Fixed a 10px vertical shift on the **Add Expense** amount display when entering or clearing an amount: locked `.amount-hero__top` to a fixed `36px` height with single-line ellipsis truncation for `.amount-preview`, and pinned `.amount-hero__clear` (`36px`) and `.amount-eval-btn` (`32px`) heights so the `×` clear button never pushes the amount down or pulls it back up.
+- Updated user-facing release label to `v13.3`; Service Worker cache revision advanced to `expense-tracker-v45`.
 
 **v13.2 — Themes (10 Bright/Dark Presets) & Add Expense Polish**
 - **Themes Screen & 10 Preset Themes**: Renamed **Change color** to **Themes**, keeping **Theme Accent Color** at the top and adding **10 preset themes** below — **5 Bright** (`Classic Paper`, `Crisp Sky`, `Matcha Mint`, `Warm Sand`, `Rose Quartz`) and **5 Dark** (`Midnight Slate`, `Pure Obsidian`, `Forest Night`, `Nordic Dusk`, `Warm Espresso`). Stored lazily under `expenseApp_theme_v1` with Backup **v4** export/import validation, full dark-mode semantic tokens, CSP-safe preview swatches (no inline styles), live preview, and Cancel rollback.
